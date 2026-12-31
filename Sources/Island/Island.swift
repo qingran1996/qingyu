@@ -14,18 +14,21 @@ final class IslandDelegate: NSObject, NSApplicationDelegate {
 }
 
 @main struct IslandApp: App {
+    @StateObject private var model = Model()
     @NSApplicationDelegateAdaptor(IslandDelegate.self) private var delegate
 
     var body: some Scene {
         Window("青屿 · Android", id: "main") {
-            Dashboard().frame(minWidth: 925, minHeight: 610)
+            Dashboard(m: model).frame(minWidth: 925, minHeight: 610)
                 .tint(.teal)
         }.defaultSize(width: 1010, height: 675)
+        .commands { PlayerCommands(m: model) }
     }
 }
 
 struct Dashboard: View {
-    @StateObject var m = Model()
+    @ObservedObject var m: Model
+    @State private var titleDevice: Device?
     @State private var pendingDrop: FileDrop?
     @State private var targetingFiles = false
     @State private var bulk = false
@@ -126,7 +129,7 @@ struct Dashboard: View {
                     Button("刷新", systemImage: "arrow.clockwise") { Task { await m.refresh(manual: true) } }
                         .keyboardShortcut("r").buttonStyle(.plain)
                 }.font(.callout).foregroundStyle(.secondary).padding(14)
-            }.navigationTitle(m.current?.name ?? "青屿")
+            }.navigationTitle(m.current.map { m.playerLabel($0) } ?? "青屿")
         }
         .disabled(m.busy)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in m.endMonitoring() }
@@ -155,6 +158,7 @@ struct Dashboard: View {
                 }.padding()
             }
         }
+        .sheet(item: $titleDevice) { PlayerTitleEditor(m: m, device: $0) }
         .sheet(item: $pendingDrop) { FileDropReview(m: m, drop: $0) }
         .sheet(item: $m.panel) { panel in WorkspaceSheet(m: m, panel: panel) }
         .alert("重启设备？", isPresented: Binding(get: { restartDevice != nil }, set: { if !$0 { restartDevice = nil } })) {
@@ -174,17 +178,27 @@ struct Dashboard: View {
 
     @ViewBuilder func sidebarRow(_ d: Device) -> some View {
         HStack {
-            Image(systemName: "iphone.gen3").font(.title2)
+            Text(m.library.players[d.name]?.badge ?? "—")
+                .font(.system(.callout, design: .rounded, weight: .bold)).monospacedDigit()
+                .frame(minWidth: 28, minHeight: 28)
+                .background(.teal.opacity(0.16), in: RoundedRectangle(cornerRadius: 8))
             VStack(alignment: .leading, spacing: 4) {
-                Text(d.name).lineLimit(1)
+                Text(m.library.players[d.name]?.title ?? d.name).lineLimit(1).help(d.name)
                 HStack(spacing: 5) {
                     Circle().fill(d.ready ? Color.green : m.isQueued(d) ? Color.orange : .secondary.opacity(0.45))
                         .frame(width: 7, height: 7)
                     Text(status(d)).font(.caption).foregroundStyle(.secondary)
                 }
             }
+            if d.ready && !d.conflict {
+                Spacer(minLength: 0)
+                Button { m.focusPlayer(d) } label: { Image(systemName: "macwindow.on.rectangle").frame(width: 22, height: 24) }
+                    .buttonStyle(.borderless).help("切换到 " + m.playerLabel(d))
+            }
         }.padding(.vertical, 6).tag(d.name)
         .contextMenu {
+            Button("切换到模拟器窗口") { m.focusPlayer(d) }.disabled(!d.ready || d.conflict)
+            Button("编辑实例标题…") { titleDevice = d }
             Button("设备设置") { m.present(.settings, [d]) }
             Button("存储扩容与快照…") { m.panel = Panel(kind: .settings, devices: [d], initialSection: 3) }
             Menu("所属分组") {
@@ -244,7 +258,7 @@ struct Dashboard: View {
                     .frame(width: 60, height: 60).background(.teal.opacity(0.13), in: RoundedRectangle(cornerRadius: 16))
                 VStack(alignment: .leading) {
                     HStack(spacing: 8) {
-                        Text(d.name).font(.title.bold()).lineLimit(1)
+                        Text(m.playerLabel(d)).font(.title.bold()).lineLimit(1).help(d.name)
                         if let group = m.library.group(for: d.name) {
                             Button { m.present(.scheduler) } label: {
                                 Text(group.name).font(.caption).padding(.horizontal, 8).padding(.vertical, 3)
@@ -252,7 +266,7 @@ struct Dashboard: View {
                             }.buttonStyle(.plain).help("所属分组 · 点击管理分组策略")
                         }
                     }
-                    Text(status(d)).foregroundStyle(.secondary)
+                    Text((m.library.players[d.name]?.title == nil ? "" : d.name + " · ") + status(d)).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
                 Button("设备设置", systemImage: "slider.horizontal.3") { m.present(.settings, [d]) }
@@ -288,6 +302,9 @@ struct Dashboard: View {
                     let saved = m.library.windowMemory[d.name] != nil
                     let mini = m.miniWindows[d.name] != nil
                     let available = d.ready && !d.conflict
+                    Button("切换到模拟器窗口", systemImage: "macwindow.on.rectangle") { m.focusPlayer(d) }.disabled(!available)
+                    Button("编辑实例标题…", systemImage: "pencil") { titleDevice = d }
+                    Divider()
                     Button(mini ? "退出迷你模式" : "进入迷你模式", systemImage: mini ? "arrow.up.left.and.arrow.down.right" : "pip.enter") {
                         m.changeWindow(d, action: .mini)
                     }.disabled(!available)

@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 // The SDK launcher expects qemu/darwin-aarch64 under its own directory.
 // Give that executable its own macOS bundle without editing the installed SDK.
@@ -8,13 +9,16 @@ struct PlayerBundle {
     let cache: URL
     private let fm = FileManager.default
 
-    static func launcher(for sdk: URL) -> URL? {
+    static func launcher(for sdk: URL, name: String, identity: PlayerIdentity?) throws -> URL? {
         guard let icon = Bundle.main.url(forResource: "Player", withExtension: "icns"),
               let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
-        return try? PlayerBundle(sdk: sdk, icon: icon, cache: cache.appendingPathComponent("local.island.Android/Players")).prepare()
+        let player = PlayerBundle(sdk: sdk, icon: icon, cache: cache.appendingPathComponent("local.island.Android/Players"))
+        let helper = Bundle.main.url(forAuxiliaryExecutable: "PlayerLauncher")
+        guard helper != nil else { throw Issue("缺少实例启动器，请重新构建青屿。") }
+        return try player.prepare(identity: identity, deviceName: name, helper: helper)
     }
 
-    func prepare() throws -> URL {
+    func prepare(identity: PlayerIdentity? = nil, deviceName: String = "", helper: URL? = nil) throws -> URL {
         let source = sdk.appendingPathComponent("emulator")
         let name = "qemu-system-aarch64"
         let launcher = source.appendingPathComponent("emulator")
@@ -24,13 +28,16 @@ struct PlayerBundle {
         }
         // Rebuild on SDK/app updates. Publish only a complete layout and never
         // replace an executable that's already running in a different instance.
-        let key = try [launcher, machine, icon].map { file -> String in
+        let key = try ([launcher, machine, icon] + [helper].compactMap { $0 }).map { file -> String in
             let a = try fm.attributesOfItem(atPath: file.path)
             let inode = (a[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
             let time = (a[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
             return "\(inode)-\(Int(time))"
         }.joined(separator: "_")
-        let root = cache.appendingPathComponent("v1-" + key)
+        let display = identity.map { "青屿 " + $0.label(for: deviceName) } ?? "青屿模拟器"
+        let suffix = identity.map { "." + String($0.number) } ?? ""
+        let digest = SHA256.hash(data: Data(display.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+        let root = cache.appendingPathComponent("v3-" + key + "-" + digest)
         let output = root.appendingPathComponent("emulator/emulator")
         if fm.isExecutableFile(atPath: output.path),
            fm.isExecutableFile(atPath: root.appendingPathComponent("emulator/qemu/darwin-aarch64/" + name).path) { return output }
@@ -46,14 +53,25 @@ struct PlayerBundle {
         for dir in [bin, resources, qemu] { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
         try fm.copyItem(at: launcher, to: runtime.appendingPathComponent("emulator"))
         try fm.copyItem(at: machine, to: bin.appendingPathComponent(name))
-        try fm.copyItem(at: icon, to: resources.appendingPathComponent("Player.icns"))
+        let destination = resources.appendingPathComponent("Player.icns")
+        if let identity {
+            try PlayerIcon.write(identity.badge, over: icon, to: destination)
+        } else {
+            try fm.copyItem(at: icon, to: destination)
+        }
         for file in try fm.contentsOfDirectory(at: source, includingPropertiesForKeys: nil, options: .skipsHiddenFiles) {
             guard !["emulator", "qemu", "_CodeSignature", "青屿模拟器.app"].contains(file.lastPathComponent) else { continue }
             try fm.createSymbolicLink(at: runtime.appendingPathComponent(file.lastPathComponent), withDestinationURL: file)
         }
-        try fm.createSymbolicLink(atPath: qemu.appendingPathComponent("darwin-aarch64").path,
-                                  withDestinationPath: "../青屿模拟器.app/Contents/MacOS")
-        let info = ["CFBundleIdentifier": "local.island.Android.Player", "CFBundleName": "青屿模拟器",
+        let arch = qemu.appendingPathComponent("darwin-aarch64")
+        if let helper {
+            try fm.createDirectory(at: arch, withIntermediateDirectories: true)
+            try fm.copyItem(at: helper, to: arch.appendingPathComponent(name))
+        } else {
+            try fm.createSymbolicLink(atPath: arch.path, withDestinationPath: "../青屿模拟器.app/Contents/MacOS")
+        }
+        let info = ["CFBundleIdentifier": "local.island.Android.Player" + suffix, "CFBundleName": display,
+                    "CFBundleDisplayName": display,
                     "CFBundlePackageType": "APPL", "CFBundleExecutable": name, "CFBundleIconFile": "Player.icns",
                     "CFBundleVersion": "1", "NSHighResolutionCapable": true] as [String: Any]
         try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)

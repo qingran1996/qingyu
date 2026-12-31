@@ -85,6 +85,11 @@ struct LaunchQueue: Equatable {
             if let data = try? JSONEncoder().encode(library) { UserDefaults.standard.set(data, forKey: "IslandLibrary") }
         }
     }
+    private var launchEngine: Android {
+        var engine = sdk
+        engine.players = library.players
+        return engine
+    }
     private var launchedProfiles = [String: Profile]()
     private var solidified = Set<String>()
     private var revision = 0
@@ -108,6 +113,9 @@ struct LaunchQueue: Equatable {
         do {
             let found = try await Task.detached { try engine.devices() }.value
             guard engine.root == sdk.root, !busy, stamp == revision else { return }
+            if found.contains(where: { library.players[$0.name] == nil }) {
+                library.assignPlayerNumbers(found.map(\.name))
+            }
             devices = found
             let validMiniWindows = miniWindows.filter { name, mini in
                 guard let device = found.first(where: { $0.name == name }) else { return false }
@@ -136,6 +144,7 @@ struct LaunchQueue: Equatable {
                         }
                     } catch { message = "启动后配置未完全应用 · " + error.localizedDescription }
                     starting[name] = nil
+                    updatePlayerTitle(d)
                     if let saved = library.windowMemory[name] {
                         do { try await applyWindowMemory(d, saved: saved) }
                         catch { message = "未恢复 " + name + " 的窗口 · " + error.localizedDescription }
@@ -534,7 +543,7 @@ struct LaunchQueue: Equatable {
 
                 let profile = self.profile(d)
                 let fresh = activeQ.cold || self.library.pending.contains(d.name)
-                let engine = self.sdk
+                let engine = self.launchEngine
                 do {
                     let p = try await Task.detached {
                         try engine.boot(d, cold: fresh, profile: profile)
@@ -575,7 +584,7 @@ struct LaunchQueue: Equatable {
         guard !busy else { return }
         busy = true
         revision += 1
-        let engine = sdk
+        let engine = launchEngine
         policyWrites[d.name]?.cancel()
         message = "首次停用 \(disabledCount) 个 Google 后台服务，正在自动重启释放开机内存…"
         Task {
@@ -609,7 +618,7 @@ struct LaunchQueue: Equatable {
         busy = true
         revision += 1
         for d in targets { policyWrites[d.name]?.cancel() }
-        let engine = sdk
+        let engine = launchEngine
         Task {
             var failures = [String]()
             for (i, d) in targets.enumerated() {
@@ -761,7 +770,7 @@ struct LaunchQueue: Equatable {
         panel = nil
         busy = true
         revision += 1
-        let engine = sdk
+        let engine = launchEngine
         let profile = self.profile(d)
         let fresh = library.pending.contains(d.name)
         message = "正在从快照「\(name)」启动 \(d.name)…"

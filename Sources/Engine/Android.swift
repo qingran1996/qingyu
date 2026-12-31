@@ -20,6 +20,7 @@ public struct Device: Identifiable, Equatable {
 
 public struct Android {
     public let root: URL
+    public var players: [String: PlayerIdentity] = [:]
     public var autoAnglePackages: Set<String>
     public static let aospImage = "system-images;android-35;default;arm64-v8a"
     public static let googleImage = "system-images;android-35;google_apis;arm64-v8a"
@@ -203,7 +204,7 @@ public struct Android {
         let url = logs.appendingPathComponent(UUID().uuidString + ".log")
         try Data().write(to: url)
         let log = try FileHandle(forWritingTo: url)
-        let launcher = PlayerBundle.launcher(for: root)
+        let launcher = try PlayerBundle.launcher(for: root, name: device.name, identity: players[device.name])
         let snapArgs: [String] = fresh ? ["-no-snapshot-load"] : (snapshot.map { ["-snapshot", $0] } ?? [])
         return try Ports.start { port in
             let control = profile?.clipboardEnabled == true

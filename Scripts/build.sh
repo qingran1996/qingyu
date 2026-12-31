@@ -7,6 +7,9 @@ if [[ "${1:-}" == "--preview" ]]; then app="$PWD/dist/青屿-开发版.app"; fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp .build/release/Island "$app/Contents/MacOS/Island.new"
 mv -f "$app/Contents/MacOS/Island.new" "$app/Contents/MacOS/Island"
+xcrun clang -Os -Wall -Wextra -Werror -mmacosx-version-min=14.0 Scripts/PlayerLauncher.c -o .build/PlayerLauncher
+codesign --force --sign - .build/PlayerLauncher
+cp .build/PlayerLauncher "$app/Contents/MacOS/PlayerLauncher"
 icons="$PWD/.build/IconAssets"
 CLANG_MODULE_CACHE_PATH="$PWD/.build/modules" swift Scripts/Icons.swift "$icons"
 for name in Island Player; do
@@ -32,7 +35,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 PLIST
 if [[ "${1:-}" == "--preview" ]]; then
     plutil -replace CFBundleName -string "青屿-开发版" "$app/Contents/Info.plist"
-    plutil -replace CFBundleVersion -string 20 "$app/Contents/Info.plist"
+    plutil -replace CFBundleVersion -string 21 "$app/Contents/Info.plist"
     plutil -replace CFBundleShortVersionString -string 0.5.0 "$app/Contents/Info.plist"
 fi
 plutil -lint "$app/Contents/Info.plist"
