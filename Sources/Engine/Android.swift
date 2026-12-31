@@ -206,7 +206,9 @@ public struct Android {
         let launcher = PlayerBundle.launcher(for: root)
         let snapArgs: [String] = fresh ? ["-no-snapshot-load"] : (snapshot.map { ["-snapshot", $0] } ?? [])
         return try Ports.start { port in
-            let args = ["-avd", device.name, "-port", String(port)] + snapArgs + flags
+            let control = profile?.clipboardEnabled == true
+                ? ["-grpc-use-token", "-grpc", String(ClipboardEndpoint.port(for: port))] : []
+            let args = ["-avd", device.name, "-port", String(port)] + control + snapArgs + flags
             let p = process("emulator/emulator", args)
             if let launcher { p.executableURL = launcher }
             p.standardOutput = log

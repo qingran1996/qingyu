@@ -4,7 +4,8 @@ let package = Package(
     name: "Island",
     platforms: [.macOS(.v14)],
     targets: [
-        .target(name: "Engine"),
+        .target(name: "ClipboardRPC", linkerSettings: [.linkedLibrary("curl")]),
+        .target(name: "Engine", dependencies: ["ClipboardRPC"]),
         .executableTarget(name: "Island", dependencies: ["Engine"]),
         .executableTarget(name: "IslandBench", dependencies: ["Engine"]),
         .testTarget(name: "EngineTests", dependencies: ["Engine"])

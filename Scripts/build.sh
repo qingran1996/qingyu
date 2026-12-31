@@ -3,6 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ./Scripts/swift.sh build -c release -debug-info-format none
 app="$PWD/dist/青屿.app"
+if [[ "${1:-}" == "--preview" ]]; then app="$PWD/dist/青屿-开发版.app"; fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp .build/release/Island "$app/Contents/MacOS/Island.new"
 mv -f "$app/Contents/MacOS/Island.new" "$app/Contents/MacOS/Island"
@@ -29,6 +30,11 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
+if [[ "${1:-}" == "--preview" ]]; then
+    plutil -replace CFBundleName -string "青屿-开发版" "$app/Contents/Info.plist"
+    plutil -replace CFBundleVersion -string 18 "$app/Contents/Info.plist"
+    plutil -replace CFBundleShortVersionString -string 0.5.0 "$app/Contents/Info.plist"
+fi
 plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"

@@ -310,6 +310,19 @@ struct Dashboard: View {
                 Button("主页", systemImage: "house") { m.action(.home, d, "已返回主页") }
                 Button("最近任务", systemImage: "rectangle.stack") { m.action(.recents, d, "已打开最近任务") }
                 Spacer()
+                Menu {
+                    if profile.clipboardEnabled == true && !m.library.pending.contains(d.name) {
+                        Button("Mac → Android") { m.transferClipboard(on: d, sending: true) }
+                        Button("Android → Mac") { m.transferClipboard(on: d, sending: false) }
+                        Divider()
+                    } else if profile.clipboardEnabled == true {
+                        Text("重启设备后生效")
+                    }
+                    Button("剪贴板设置…") {
+                        m.panel = Panel(kind: .settings, devices: [d], initialSection: 6)
+                    }
+                } label: { Label("剪贴板", systemImage: "doc.on.clipboard") }
+                    .fixedSize().disabled(d.conflict)
                 Button("安装 APK", systemImage: "plus") { m.install([d]) }.buttonStyle(.borderedProminent)
                 Menu {
                     Button("安装到全部运行中的设备（\(m.ready.count)）") { bulk = true }

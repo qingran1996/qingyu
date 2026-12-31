@@ -120,6 +120,19 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(Array(args.prefix(3)), ["-avd", "Three", "-port"])
         XCTAssertTrue(stride(from: 5560, through: 5584, by: 2).contains(Int(args[3]) ?? 0))
         XCTAssertEqual(args.last, "-no-snapshot-load")
+        XCTAssertFalse(args.contains("-grpc"))
+    }
+
+    func testClipboardBootIsAuthenticatedAndBeforeQemuArguments() throws {
+        var profile = Profile()
+        profile.clipboardEnabled = true
+        let d = try sdk.devices()[2]
+        let process = try sdk.boot(d, cold: true, profile: profile, logDirectory: root)
+        process.waitUntilExit()
+        let args = try String(contentsOf: root.appendingPathComponent("boot")).split(whereSeparator: \.isWhitespace)
+        let port = try XCTUnwrap(Int(args[3]))
+        XCTAssertEqual(Array(args[4...6].map(String.init)), ["-grpc-use-token", "-grpc", String(ClipboardEndpoint.port(for: port))])
+        XCTAssertEqual(args.suffix(3), ["-qemu", "-m", "2048"])
     }
 
     func testConflict() throws {

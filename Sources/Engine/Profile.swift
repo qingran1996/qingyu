@@ -32,6 +32,7 @@ public struct Profile: Codable, Equatable {
     public var muteInBackground: Bool?
     public var storageGB: Int?
     public var refreshHz: Int?
+    public var clipboardEnabled: Bool?
     public var slimMode: Bool?
     public var capacity: Int {
         get { storageGB ?? 32 }

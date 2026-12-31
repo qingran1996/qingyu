@@ -72,9 +72,9 @@ struct SettingsEditor: View {
             Divider()
             HStack(spacing: 0) {
                 VStack(spacing: 5) {
-                    ForEach(Array(["性能", "显示", "图形渲染", "存储空间", "后台策略", "配置模板"].enumerated()), id: \.offset) { i, title in
+                    ForEach(Array(["性能", "显示", "图形渲染", "存储空间", "后台策略", "配置模板", "剪贴板"].enumerated()), id: \.offset) { i, title in
                         Button { section = i } label: {
-                            Label(title, systemImage: ["cpu","display","square.3.layers.3d","internaldrive","moon","square.stack"][i])
+                            Label(title, systemImage: ["cpu","display","square.3.layers.3d","internaldrive","moon","square.stack","doc.on.clipboard"][i])
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(10)
                                 .background(section == i ? Color.teal.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 8))
                                 .contentShape(Rectangle())
@@ -94,6 +94,16 @@ struct SettingsEditor: View {
                     else if section == 2 { graphics }
                     else if section == 3 { storage }
                     else if section == 4 { backgroundOptions }
+                    else if section == 6 {
+                        Section("文本传输") {
+                            Toggle("允许与 Mac 双向传输剪贴板文本", isOn: Binding(
+                                get: { draft.clipboardEnabled == true },
+                                set: { draft.clipboardEnabled = $0 }))
+                            Text("下次启动时开启需要令牌的本机模拟器控制接口。点击设备详情页的「剪贴板」选择方向，接收端原有内容会被替换。")
+                            Text("仅在点击时读取纯文本，最多 1 MiB。关闭此选项后请重启设备以停止服务。")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                     else { templates }
                 }.formStyle(.grouped)
             }.frame(height: 430)

@@ -804,6 +804,41 @@ struct LaunchQueue: Equatable {
         execute("正在执行…", success: text, work: { try $0.perform(a, on: d); return nil })
     }
 
+    func transferClipboard(on d: Device, sending: Bool) {
+        guard !busy, current == d, d.ready, !d.conflict, profile(d).clipboardEnabled == true,
+              !library.pending.contains(d.name) else { return }
+        let board = NSPasteboard.general
+        let revisionAtStart = board.changeCount
+        let text = sending ? board.string(forType: .string) : nil
+        if sending && (text?.isEmpty != false || board.changeCount != revisionAtStart) {
+            error = "请先在 Mac 上复制一段文本。"
+            return
+        }
+        let engine = sdk
+        busy = true
+        revision += 1
+        message = "正在传输剪贴板文本…"
+        Task {
+            defer { busy = false }
+            do {
+                let result = try await Task.detached { try engine.transferClipboard(text, on: d) }.value
+                if sending {
+                    message = "已向 " + d.name + " 发送剪贴板文本"
+                } else {
+                    guard current == d, board.changeCount == revisionAtStart else {
+                        throw Issue("设备或 Mac 剪贴板已变化，已取消写入。")
+                    }
+                    board.clearContents()
+                    guard board.setString(result, forType: .string) else { throw Issue("写入 Mac 剪贴板失败。") }
+                    message = "已从 " + d.name + " 复制文本到 Mac"
+                }
+            } catch {
+                self.error = error.localizedDescription
+                message = "剪贴板传输未完成"
+            }
+        }
+    }
+
     func install(_ targets: [Device]) {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [UTType(filenameExtension: "apk") ?? .data]
