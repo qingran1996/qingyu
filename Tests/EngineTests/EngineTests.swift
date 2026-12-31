@@ -40,6 +40,10 @@ final class EngineTests: XCTestCase {
           "shell pm list features")
             if [[ ! -f "$ANDROID_HOME/no-vulkan" ]]; then echo 'feature:android.hardware.vulkan.version=4202496'; fi ;;
           "shell cmd package query-activities "*com.example.astcgame) echo "com.example.astcgame/.Launcher" ;;
+          "shell mkdir -p /sdcard/Download"|"shell mkdir /sdcard/Download/Island-"*) exit 0 ;;
+          "push "*)
+            [[ "$#" == 3 && -f "$2" && "$3" == /sdcard/Download/Island-*/ ]] || exit 3
+            echo "1 file pushed" ;;
           "install -r "*)
             [[ "$#" == 3 ]] || exit 3
             if [[ "$name" == Two ]]; then echo 'Failure [INSTALL_FAILED_NO_MATCHING_ABIS]' >&2; exit 1; fi
@@ -152,6 +156,55 @@ final class EngineTests: XCTestCase {
         for action in ["settings put", "am start", "force-stop", "screencap"] {
             XCTAssertFalse(actions.contains(action))
         }
+    }
+
+    func testMixedDropUsesOneDeviceAndFreshFolder() throws {
+        let d = try sdk.devices()[0]
+        let files = ["游戏.APK", "照片 1; $(id).jpg", "a.txt"].map { root.appendingPathComponent($0) }
+        for file in files { try Data([1]).write(to: file) }
+        let drop = try FileDrop(files: files, device: d)
+        XCTAssertEqual(drop.installations, 1)
+        XCTAssertEqual(drop.transfers, 2)
+        XCTAssertNotEqual(drop.folder, try FileDrop(files: files, device: d).folder)
+        try sdk.receive(drop)
+        let actions = try String(contentsOf: root.appendingPathComponent("actions"))
+        XCTAssertTrue(actions.contains("-s emulator-5554 install -r \(files[0].path)"))
+        for file in files.dropFirst() {
+            XCTAssertTrue(actions.contains("-s emulator-5554 push \(file.path) \(drop.folder)/"))
+        }
+        XCTAssertEqual(actions.components(separatedBy: "shell mkdir \(drop.folder)").count, 2)
+        XCTAssertFalse(actions.contains("-s emulator-5556 push"))
+    }
+
+    func testDropRejectsInvalidBatchBeforeFirstWrite() throws {
+        let d = try sdk.devices()[0]
+        let file = root.appendingPathComponent("first.apk")
+        let link = root.appendingPathComponent("link")
+        try Data().write(to: file)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+        for invalid in [file, root!, link, root.appendingPathComponent("missing"), URL(string: "https://example.org/a")!] {
+            XCTAssertThrowsError(try sdk.receive(FileDrop(files: [file, invalid], device: d)))
+        }
+        XCTAssertThrowsError(try FileDrop(files: [], device: d))
+        XCTAssertThrowsError(try FileDrop(files: [file], device: Device(name: "Offline")))
+        try Data().write(to: root.appendingPathComponent("conflict"))
+        XCTAssertThrowsError(try sdk.receive(FileDrop(files: [file], device: d)))
+        let actions = try String(contentsOf: root.appendingPathComponent("actions"))
+        XCTAssertFalse(actions.contains("install -r"))
+        XCTAssertFalse(actions.contains("shell mkdir"))
+    }
+
+    func testDropStopsAtFirstInstallFailure() throws {
+        let d = try sdk.devices()[1]
+        let files = ["before.txt", "bad.apk", "after.txt"].map { root.appendingPathComponent($0) }
+        for file in files { try Data().write(to: file) }
+        XCTAssertThrowsError(try sdk.receive(FileDrop(files: files, device: d))) { error in
+            XCTAssertTrue(error.localizedDescription.contains("1/3"))
+            XCTAssertTrue(error.localizedDescription.contains("INSTALL_FAILED_NO_MATCHING_ABIS"))
+        }
+        let actions = try String(contentsOf: root.appendingPathComponent("actions"))
+        XCTAssertTrue(actions.contains("before.txt"))
+        XCTAssertFalse(actions.contains("after.txt"))
     }
 
     func testDriverPreference() throws {

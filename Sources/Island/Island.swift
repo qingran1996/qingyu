@@ -26,6 +26,8 @@ final class IslandDelegate: NSObject, NSApplicationDelegate {
 
 struct Dashboard: View {
     @StateObject var m = Model()
+    @State private var pendingDrop: FileDrop?
+    @State private var targetingFiles = false
     @State private var bulk = false
     @State private var screen: NSImage?
     @State private var restartDevice: Device?
@@ -153,6 +155,7 @@ struct Dashboard: View {
                 }.padding()
             }
         }
+        .sheet(item: $pendingDrop) { FileDropReview(m: m, drop: $0) }
         .sheet(item: $m.panel) { panel in WorkspaceSheet(m: m, panel: panel) }
         .alert("重启设备？", isPresented: Binding(get: { restartDevice != nil }, set: { if !$0 { restartDevice = nil } })) {
             Button("取消", role: .cancel) {}
@@ -314,6 +317,10 @@ struct Dashboard: View {
             }.disabled(!d.ready)
             HStack {
                 Text("已安装应用").font(.headline)
+                if d.ready && !d.conflict {
+                    Label(targetingFiles ? "松开发送到 " + d.name : "拖入 APK 安装或文件传输", systemImage: "tray.and.arrow.down")
+                        .font(.callout).lineLimit(1).foregroundStyle(.teal)
+                }
                 Spacer()
                 Button("预览屏幕", systemImage: "camera.viewfinder") {
                     let sdk = m.sdk
@@ -378,6 +385,23 @@ struct Dashboard: View {
                 }.listStyle(.inset)
             }
         }.padding(26).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .contentShape(Rectangle())
+        .overlay {
+            if targetingFiles && d.ready && !d.conflict && !m.busy {
+                RoundedRectangle(cornerRadius: 14).strokeBorder(.teal, style: StrokeStyle(lineWidth: 2, dash: [7, 4]))
+                    .background(.teal.opacity(0.07)).padding(8).allowsHitTesting(false)
+            }
+        }
+        .dropDestination(for: URL.self) { files, _ in
+            guard !m.busy, m.current == d, pendingDrop == nil else { return false }
+            do {
+                pendingDrop = try FileDrop(files: files, device: d)
+                return true
+            } catch {
+                m.error = error.localizedDescription
+                return false
+            }
+        } isTargeted: { targetingFiles = $0 }
     }
 
     func metric(_ title: String, _ value: String, _ icon: String) -> some View {
