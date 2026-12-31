@@ -51,6 +51,10 @@ final class EngineTests: XCTestCase {
           "shell cmd package query-activities "*com.z) echo "com.z/.Launcher" ;;
           "shell cmd package query-activities "*) echo "com.a/.Launcher" ;;
           "shell am start "*) echo Starting ;;
+          "shell pidof com.z") echo 823 ;;
+          "shell dumpsys window") echo 'mCurrentFocus=Window{a u0 com.z.extra/.Main}' ;;
+          "logcat -d -t 2000 --pid=823 -v brief") echo "E/GL(823): shader compile failed" ;;
+          "logcat -b crash "*) echo "E/AndroidRuntime(123): Process: com.a, PID: 123"; echo "private payload" ;;
           "emu kill") echo OK ;;
           *) exit 4 ;;
         esac
@@ -131,6 +135,23 @@ final class EngineTests: XCTestCase {
     func testPorts() throws {
         XCTAssertEqual(try Ports.select(occupied: [5555, 5561, 5562]), 5564)
         XCTAssertThrowsError(try Ports.select(occupied: Set(5560...5585)))
+    }
+
+    func testDiagnosticAfterExitIsReadOnlyAndScoped() throws {
+        let d = try sdk.devices()[0]
+        let report = try sdk.diagnosticReport("com.a", on: d)
+        XCTAssertTrue(report.contains("历史闪退（AndroidRuntime）"))
+        XCTAssertTrue(report.contains("Vulkan 已声明"))
+        XCTAssertFalse(report.contains("private payload"))
+        let background = try sdk.diagnosticReport("com.z", on: d)
+        XCTAssertFalse(background.contains("历史闪退"))
+        XCTAssertTrue(background.contains("异常线索 · 着色器"))
+        XCTAssertTrue(background.contains("黑屏未确认"))
+        XCTAssertThrowsError(try sdk.diagnosticReport("com.a; id", on: d))
+        let actions = try String(contentsOf: root.appendingPathComponent("actions"))
+        for action in ["settings put", "am start", "force-stop", "screencap"] {
+            XCTAssertFalse(actions.contains(action))
+        }
     }
 
     func testDriverPreference() throws {

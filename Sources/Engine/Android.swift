@@ -409,41 +409,6 @@ public struct Android {
         return data
     }
 
-    public func diagnose(_ package: String, on d: Device) throws {
-        guard try packages(on: d).contains(package),
-              package.range(of: #"^[a-zA-Z0-9_.]+\z"#, options: .regularExpression) != nil else {
-            throw Issue("无法确认应用包名。")
-        }
-        let target = try verified(d)
-        func shell(_ args: [String]) throws -> String { try adb(target + ["shell"] + args) }
-        let pidText = (try? shell(["pidof", package])) ?? ""
-        let display = try shell(["dumpsys", "SurfaceFlinger"]).split(whereSeparator: \.isNewline)
-            .filter { $0.contains("GLES:") }.prefix(2)
-        let memory = try shell(["cat", "/proc/meminfo"]).split(whereSeparator: \.isNewline)
-            .filter { $0.hasPrefix("MemTotal:") || $0.hasPrefix("MemAvailable:") }
-        var lines = [d.name, d.serial ?? "", package, try shell(["df", "-h", "/data"])]
-        lines += display.map(String.init) + memory.map(String.init)
-        for pid in pidText.split(whereSeparator: \.isWhitespace).compactMap({ Int($0) }) {
-            lines.append("PID \(pid)")
-            let logs = try adb(target + ["logcat", "-d", "--pid=\(pid)", "-v", "brief"])
-            var seen = Set<String>()
-            let pattern = #"angle|graphicsenvironment|gl_renderer|gl_vendor|vulkan|shader|texture|unsupported format|gl_invalid|gl_out_of_memory|egl_bad|vk_error|framebuffer|out of memory|allocation failed|enospc|no space left|failed to (load|decode|open)|astc|etc2|crc error|resource error|colorbuffer|glsl|glerror|gl error|eglerror|egl error|decompress|gpu fault"#
-            for entry in logs.split(whereSeparator: \.isNewline) {
-                let body = String(entry).components(separatedBy: "): ").dropFirst().joined(separator: "): ")
-                let text = body.lowercased()
-                guard !text.contains("registered type"), !text.contains("binary shader cache exist"), text.range(of: pattern, options: .regularExpression) != nil,
-                      text.range(of: #"https?:|token|password|cookie|authorization|session|account|phone|openid|login|uid=|email|@|bearer|signature|secret"#, options: .regularExpression) == nil,
-                      seen.insert(body).inserted else { continue }
-                lines.append(String(entry.prefix(360)))
-                if seen.count >= 160 { break }
-            }
-        }
-        let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Island")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try lines.joined(separator: "\n").write(to: folder.appendingPathComponent("diagnostic-\(package).txt"), atomically: true, encoding: .utf8)
-        if pidText.isEmpty { throw Issue("已保存设备信息。请先启动目标应用再诊断进程。") }
-    }
-
     public func perform(_ action: Action, across devices: [Device]) throws {
         guard !devices.isEmpty else { throw Issue("没有就绪的设备。") }
         var failed = [String]()

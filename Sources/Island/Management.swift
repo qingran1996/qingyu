@@ -82,6 +82,8 @@ struct GameEditor: View {
     @ObservedObject var m: Model
     let device: Device
     let package: String
+    @State private var recommendation: Compatibility?
+    @State private var status = "正在匹配兼容配置…"
     @State var selection: GameDriver
     init(m: Model, device: Device, package: String, initial: GameDriver) {
         self.m = m; self.device = device; self.package = package
@@ -91,6 +93,25 @@ struct GameEditor: View {
         VStack(alignment: .leading, spacing: 18) {
             Text("游戏配置").font(.title2.bold())
             Text(device.name + "  ·  " + package).foregroundStyle(.secondary)
+            GroupBox {
+                VStack(alignment: .leading, spacing: 7) {
+                    if let recommendation {
+                        Text(recommendation.environment).font(.headline)
+                        Text(recommendation.note).fixedSize(horizontal: false, vertical: true)
+                        if let driver = recommendation.driver {
+                            Button("选用推荐驱动") { selection = driver }
+                            Text("硬件与刷新率仅供参考，可在设备设置中调整。").foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Text(status)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
+            }.task {
+                let engine = m.sdk, pkg = package, target = device
+                do {
+                    recommendation = try await Task.detached { try engine.compatibility(pkg, on: target) }.value
+                } catch { status = "无法匹配兼容配置，请检查连接后重试。" }
+            }
             Picker("图形驱动", selection: $selection) {
                 ForEach(GameDriver.allCases, id: \.self) { Text($0.label).tag($0) }
             }.pickerStyle(.segmented).labelsHidden()
@@ -103,20 +124,23 @@ struct GameEditor: View {
             } else {
                 Text("仅更改此应用的驱动。遇到 ASTC 贴图缺失时可试用 Android ANGLE，部分游戏不支持原生 GLES。").foregroundStyle(.secondary)
             }
-            Text("应用设置后游戏会立即重启，请先保存进度。")
+            Text("恢复默认或应用设置都会立即重启游戏，请先保存进度。")
             HStack {
+                Button("恢复系统默认并重启") { apply(.system) }
                 Spacer()
                 Button("取消") { m.panel = nil }.keyboardShortcut(.cancelAction)
-                Button("应用并重启游戏") {
-                    let driver = selection
-                    m.panel = nil
-                    m.execute("正在切换图形驱动…", success: "已设置 " + driver.label) {
-                        try $0.setDriver(driver, package: package, on: device)
-                        return nil
-                    }
-                }.buttonStyle(.borderedProminent)
+                Button("应用并重启游戏") { apply(selection) }.buttonStyle(.borderedProminent)
             }
-        }.padding(26).frame(width: 480)
+        }.padding(26).frame(width: 510)
+    }
+
+    private func apply(_ driver: GameDriver) {
+        guard !m.busy else { return }
+        m.panel = nil
+        m.execute("正在切换图形驱动…", success: "已设置 " + driver.label) {
+            try $0.setDriver(driver, package: package, on: device)
+            return nil
+        }
     }
 }
 

@@ -368,10 +368,11 @@ struct Dashboard: View {
                         Button("游戏配置") { m.panel = Panel(kind: .game, devices: [d], package: package) }
                         Button("诊断") {
                             m.execute("正在采集图形及存储信息…", success: "诊断报告已保存到 ~/Library/Logs/Island") {
-                                try $0.diagnose(package, on: d)
+                                let report = try $0.diagnose(package, on: d)
+                                DispatchQueue.main.async { NSWorkspace.shared.open(report) }
                                 return nil
                             }
-                        }.help("保存当前应用的图形错误、可用存储和内存信息到本机")
+                        }.help("分析图形与闪退日志，前台应用会采样画面检测黑屏。仅保存并打开文字报告。")
                         Button("打开") { m.action(.launch(package), d, "已请求打开 \(package)") }
                     }.padding(.vertical, 6)
                 }.listStyle(.inset)

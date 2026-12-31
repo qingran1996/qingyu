@@ -223,7 +223,7 @@ public struct Library: Codable {
     }
 }
 
-public enum GameDriver: String, CaseIterable {
+public enum GameDriver: String, CaseIterable, Codable {
     case system = "default", angle, native
     public var label: String {
         switch self {
