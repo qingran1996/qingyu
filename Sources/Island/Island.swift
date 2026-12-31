@@ -284,6 +284,25 @@ struct Dashboard: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                Menu {
+                    let saved = m.library.windowMemory[d.name] != nil
+                    let mini = m.miniWindows[d.name] != nil
+                    let available = d.ready && !d.conflict
+                    Button(mini ? "退出迷你模式" : "进入迷你模式", systemImage: mini ? "arrow.up.left.and.arrow.down.right" : "pip.enter") {
+                        m.changeWindow(d, action: .mini)
+                    }.disabled(!available)
+                    Button("窗口置顶", systemImage: "pin") { m.changeWindow(d, action: .pin(true)) }.disabled(!available)
+                    Button("取消置顶", systemImage: "pin.slash") { m.changeWindow(d, action: .pin(false)) }.disabled(!available)
+                    Divider()
+                    Button(saved ? "更新记忆位置与尺寸" : "记住窗口位置与尺寸") {
+                        m.rememberWindow(d, restore: false)
+                    }.disabled(!available || mini)
+                    Button("立即恢复窗口") { m.rememberWindow(d, restore: true) }
+                        .disabled(!saved || !available || mini)
+                    Divider()
+                    Button("清除窗口记忆") { m.library.windowMemory[d.name] = nil }.disabled(!saved)
+                } label: { Label(m.miniWindows[d.name] == nil ? "窗口" : "迷你", systemImage: "macwindow") }.fixedSize()
+                    .help("记住后，通过青屿关机或重启时更新位置，下次启动自动恢复")
                 Button("重命名", systemImage: "pencil") { m.present(.rename, [d]) }.disabled(!m.isOff(d) || m.sdk.manager == nil)
                 Button("复制设备", systemImage: "plus.square.on.square") { m.present(.copy, [d]) }.disabled(!m.isOff(d))
             }.font(.callout).help("关机后可重命名或复制设备")

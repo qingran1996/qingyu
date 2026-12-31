@@ -32,6 +32,16 @@ struct LaunchQueue: Equatable {
     @Published var systemHistory = [SystemReading]()
     @Published var sessionModes = [String: SessionMode]()
     @Published var windows = [String: PlayerVisibility]()
+    @Published var miniWindows: [String: MiniWindow] = {
+        guard let data = UserDefaults.standard.data(forKey: "IslandMiniWindows") else { return [:] }
+        return (try? JSONDecoder().decode([String: MiniWindow].self, from: data)) ?? [:]
+    }() {
+        didSet {
+            if oldValue != miniWindows, let data = try? JSONEncoder().encode(miniWindows) {
+                UserDefaults.standard.set(data, forKey: "IslandMiniWindows")
+            }
+        }
+    }
     var sampling = false
     var ending = false
     var policyWrites = [String: Task<String, Error>]()
@@ -99,6 +109,13 @@ struct LaunchQueue: Equatable {
             let found = try await Task.detached { try engine.devices() }.value
             guard engine.root == sdk.root, !busy, stamp == revision else { return }
             devices = found
+            let validMiniWindows = miniWindows.filter { name, mini in
+                guard let device = found.first(where: { $0.name == name }) else { return false }
+                if device.serial == nil { return kill(mini.pid, 0) == 0 }
+                guard let host = engine.hostSample(device, gpu: nil) else { return true }
+                return mini.belongs(to: host)
+            }
+            if validMiniWindows != miniWindows { miniWindows = validMiniWindows }
             history = history.filter { name, _ in found.contains { $0.ready && $0.name == name } }
             sessionModes = sessionModes.filter { history[$0.key] != nil }
             windows = windows.filter { history[$0.key] != nil }
@@ -119,6 +136,10 @@ struct LaunchQueue: Equatable {
                         }
                     } catch { message = "启动后配置未完全应用 · " + error.localizedDescription }
                     starting[name] = nil
+                    if let saved = library.windowMemory[name] {
+                        do { try await applyWindowMemory(d, saved: saved) }
+                        catch { message = "未恢复 " + name + " 的窗口 · " + error.localizedDescription }
+                    }
                     if active.slim, newlyDisabled >= 5, solidified.insert(name).inserted {
                         scheduleSolidify(d, profile: active, disabledCount: newlyDisabled)
                     } else if newlyDisabled > 0 {
@@ -595,6 +616,7 @@ struct LaunchQueue: Equatable {
                 message = "正在" + op.rawValue + " · \(d.name)  (\(i+1)/\(targets.count))"
                 let profile = self.profile(d)
                 let fresh = cold || library.pending.contains(d.name)
+                if op != .start { await saveWindowBeforeStop(d) }
                 do {
                     let p: Process? = try await Task.detached {
                         if op != .start { _ = try engine.adjustBackground(d) }

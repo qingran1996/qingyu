@@ -102,11 +102,12 @@ public struct Library: Codable {
     public var schedule = SchedulePolicy()
     public var groups = [DeviceGroup]()
     public var groupMap = [String: String]()
+    public var windowMemory: [String: WindowMemory] = [:]
     public var windowLayout: WindowLayoutMode = .smartGrid
 
     enum CodingKeys: String, CodingKey {
         case profiles, templates, standard, pending, favorites, optimizationVersion
-        case schedule, groups, groupMap, windowLayout
+        case schedule, groups, groupMap, windowLayout, windowMemory
     }
 
     public init() {}
@@ -124,6 +125,7 @@ public struct Library: Codable {
         let validIDs = Set(groups.map(\.id))
         groupMap = (try c.decodeIfPresent([String: String].self, forKey: .groupMap) ?? [:])
             .filter { validIDs.contains($0.value) }
+        windowMemory = (try? c.decode([String: WindowMemory].self, forKey: .windowMemory)) ?? [:]
         windowLayout = try c.decodeIfPresent(WindowLayoutMode.self, forKey: .windowLayout) ?? .smartGrid
     }
 
@@ -154,6 +156,7 @@ public struct Library: Codable {
         favorites[name] = favorites[source]
         groupMap[name] = groupMap[source]
         pending.insert(name)
+        windowMemory[name] = rename ? windowMemory.removeValue(forKey: source) : nil
         if rename {
             profiles[source] = nil
             favorites[source] = nil

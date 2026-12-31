@@ -32,7 +32,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 PLIST
 if [[ "${1:-}" == "--preview" ]]; then
     plutil -replace CFBundleName -string "青屿-开发版" "$app/Contents/Info.plist"
-    plutil -replace CFBundleVersion -string 18 "$app/Contents/Info.plist"
+    plutil -replace CFBundleVersion -string 20 "$app/Contents/Info.plist"
     plutil -replace CFBundleShortVersionString -string 0.5.0 "$app/Contents/Info.plist"
 fi
 plutil -lint "$app/Contents/Info.plist"
