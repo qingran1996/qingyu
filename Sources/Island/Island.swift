@@ -1,0 +1,413 @@
+import SwiftUI
+import Engine
+
+@MainActor
+final class IslandDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // Load the packaged artwork directly. Launch Services can still have
+        // a generic icon cached for an earlier build at the same path.
+        guard let url = Bundle.main.url(forResource: "Island", withExtension: "icns"),
+              let image = NSImage(contentsOf: url), image.isValid else { return }
+        NSApp.applicationIconImage = image
+        NSApp.dockTile.display()
+    }
+}
+
+@main struct IslandApp: App {
+    @NSApplicationDelegateAdaptor(IslandDelegate.self) private var delegate
+
+    var body: some Scene {
+        Window("青屿 · Android", id: "main") {
+            Dashboard().frame(minWidth: 925, minHeight: 610)
+                .tint(.teal)
+        }.defaultSize(width: 1010, height: 675)
+    }
+}
+
+struct Dashboard: View {
+    @StateObject var m = Model()
+    @State private var bulk = false
+    @State private var screen: NSImage?
+    @State private var restartDevice: Device?
+
+    var body: some View {
+        NavigationSplitView {
+            List(selection: $m.selection) {
+                if m.library.groups.isEmpty {
+                    Section("虚拟设备 · \(m.ready.count) / \(m.devices.count) 在线") {
+                        ForEach(m.devices) { d in sidebarRow(d) }
+                    }
+                } else {
+                    ForEach(m.library.groups) { group in
+                        let members = m.library.devices(in: group.id, from: m.devices)
+                        let online = members.filter(\.ready).count
+                        let off = members.filter { m.isOff($0) && !$0.conflict }
+                        Section {
+                            ForEach(members) { d in sidebarRow(d) }
+                        } header: {
+                            HStack(spacing: 6) {
+                                Text("\(group.name) · \(online)/\(members.count)")
+                                Spacer()
+                                Menu {
+                                    Button("错峰启动本组 (\(off.count))") { m.startGroup(group) }
+                                        .disabled(off.isEmpty)
+                                    Button("排列本组窗口 (\(online))") { m.tileWindows(group: group) }
+                                        .disabled(online == 0)
+                                    Button("关机本组 (\(online))") { m.run(.stop, on: members.filter(\.ready)) }
+                                        .disabled(online == 0)
+                                    Divider()
+                                    Button("分组与调度设置…") { m.present(.scheduler) }
+                                } label: {
+                                    Image(systemName: "ellipsis.circle")
+                                }.menuStyle(.borderlessButton).fixedSize()
+                            }
+                        }
+                    }
+                    let ungrouped = m.library.devices(in: nil, from: m.devices)
+                    if !ungrouped.isEmpty {
+                        Section("未分组 · \(ungrouped.filter(\.ready).count)/\(ungrouped.count)") {
+                            ForEach(ungrouped) { d in sidebarRow(d) }
+                        }
+                    }
+                }
+            }.navigationSplitViewColumnWidth(min: 195, ideal: 225, max: 300)
+            .safeAreaInset(edge: .bottom) {
+                VStack(alignment: .leading, spacing: 13) {
+                    Button("新建设备", systemImage: "plus.circle", action: add)
+                    Button("多开性能中心", systemImage: "chart.xyaxis.line") { m.present(.center) }
+                    Button("智能调度与分组", systemImage: "gauge.with.dots.needle.33percent") { m.present(.scheduler) }
+                    Button("批量管理", systemImage: "rectangle.stack") { m.present(.batch) }.disabled(m.devices.isEmpty)
+                    if m.ready.count > 1 {
+                        HStack(spacing: 8) {
+                            Button("排列窗口", systemImage: m.library.windowLayout.icon) { m.tileWindows() }
+                            Spacer()
+                            Menu {
+                                ForEach(WindowLayoutMode.allCases, id: \.self) { mode in
+                                    Button {
+                                        m.library.windowLayout = mode
+                                        m.tileWindows(mode: mode)
+                                    } label: {
+                                        Label(mode.rawValue + (m.library.windowLayout == mode ? "（默认）" : ""),
+                                              systemImage: mode.icon)
+                                    }
+                                }
+                                if !m.library.groups.isEmpty {
+                                    Divider()
+                                    ForEach(m.library.groups) { g in
+                                        let count = m.library.devices(in: g.id, from: m.ready).count
+                                        if count > 0 {
+                                            Button("仅排列「\(g.name)」(\(count))") { m.tileWindows(group: g) }
+                                        }
+                                    }
+                                }
+                            } label: {
+                                Image(systemName: "chevron.down.circle").foregroundStyle(.secondary)
+                            }.menuStyle(.borderlessButton).fixedSize().help("切换多窗口排列模式")
+                        }
+                    }
+                    Divider()
+                    Button("默认设置与模板", systemImage: "slider.horizontal.3") { m.present(.defaults) }
+                    Button("运行环境", systemImage: "gearshape") { m.setup = true }
+                }.buttonStyle(.plain).frame(maxWidth: .infinity, alignment: .leading).padding()
+            }
+        } detail: {
+            VStack(spacing: 0) {
+                if m.launchQueue != nil {
+                    LaunchQueueBanner(m: m).padding(.horizontal, 20).padding(.top, 14)
+                }
+                if let d = m.current { device(d) } else { welcome }
+                Divider()
+                HStack {
+                    if m.busy { ProgressView().controlSize(.small) }
+                    Text(m.message).lineLimit(2).help(m.message)
+                    Spacer()
+                    Button("刷新", systemImage: "arrow.clockwise") { Task { await m.refresh(manual: true) } }
+                        .keyboardShortcut("r").buttonStyle(.plain)
+                }.font(.callout).foregroundStyle(.secondary).padding(14)
+            }.navigationTitle(m.current?.name ?? "青屿")
+        }
+        .disabled(m.busy)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in m.endMonitoring() }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didActivateApplicationNotification)) { event in
+            if let app = event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
+                m.playerActivated(app.processIdentifier)
+            }
+        }
+        .onDisappear { m.endMonitoring() }
+        .task {
+            m.ending = false
+            await m.refresh(manual: true)
+            await m.sample()
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(5)) } catch { break }
+                await m.refresh()
+                await m.sample()
+            }
+        }
+        .onChange(of: m.selection) { _, _ in m.packages = []; Task { await m.loadApps() } }
+        .sheet(isPresented: Binding(get: { screen != nil }, set: { if !$0 { screen = nil } })) {
+            if let screen {
+                VStack {
+                    Image(nsImage: screen).resizable().scaledToFit().frame(maxWidth: 840, maxHeight: 500)
+                    Button("关闭") { self.screen = nil }.keyboardShortcut(.cancelAction)
+                }.padding()
+            }
+        }
+        .sheet(item: $m.panel) { panel in WorkspaceSheet(m: m, panel: panel) }
+        .alert("重启设备？", isPresented: Binding(get: { restartDevice != nil }, set: { if !$0 { restartDevice = nil } })) {
+            Button("取消", role: .cancel) {}
+            if let device = restartDevice {
+                Button("重启") { m.run(.restart, on: [device]) }
+            }
+        } message: { Text("请先保存游戏进度。重启将应用已保存的设备设置。") }
+        .sheet(isPresented: $m.setup) { environment }
+        .alert("操作提示", isPresented: Binding(get: { m.error != nil }, set: { if !$0 { m.error = nil } })) {
+            Button("好") { m.error = nil }
+        } message: { Text(m.error ?? "") }
+        .confirmationDialog("安装到所有已就绪的设备？", isPresented: $bulk, titleVisibility: .visible) {
+            Button("选择 APK 并安装") { m.install(m.ready) }
+        } message: { Text(m.ready.map(\.name).joined(separator: "、")) }
+    }
+
+    @ViewBuilder func sidebarRow(_ d: Device) -> some View {
+        HStack {
+            Image(systemName: "iphone.gen3").font(.title2)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(d.name).lineLimit(1)
+                HStack(spacing: 5) {
+                    Circle().fill(d.ready ? Color.green : m.isQueued(d) ? Color.orange : .secondary.opacity(0.45))
+                        .frame(width: 7, height: 7)
+                    Text(status(d)).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }.padding(.vertical, 6).tag(d.name)
+        .contextMenu {
+            Button("设备设置") { m.present(.settings, [d]) }
+            Button("存储扩容与快照…") { m.panel = Panel(kind: .settings, devices: [d], initialSection: 3) }
+            Menu("所属分组") {
+                let assigned = m.library.groupMap[d.name]
+                Button(assigned == nil ? "✓ 未分组" : "未分组") { m.assignGroup(nil, to: [d]) }
+                if !m.library.groups.isEmpty {
+                    Divider()
+                    ForEach(m.library.groups) { g in
+                        Button((assigned == g.id ? "✓ " : "") + g.name) { m.assignGroup(g.id, to: [d]) }
+                    }
+                }
+                Divider()
+                Button("管理分组与调度…") { m.present(.scheduler) }
+            }
+            if m.isQueued(d) {
+                Button("移出启动队列") { m.removeQueued(d) }
+            }
+            Button("重命名") { m.present(.rename, [d]) }.disabled(!m.isOff(d))
+            Button("复制设备") { m.present(.copy, [d]) }.disabled(!m.isOff(d))
+        }
+    }
+
+    func status(_ d: Device) -> String {
+        if d.conflict { return "设备连接冲突" }
+        if d.ready { return d.serial ?? "运行中" }
+        if let queued = m.queueStatus(d) { return queued }
+        return d.serial != nil || m.starting[d.name] != nil ? "启动中" : "已关机"
+    }
+
+    func add() {
+        guard m.canCreate else { m.setup = true; return }
+        m.present(.create)
+    }
+
+    var welcome: some View {
+        VStack(spacing: 18) {
+            Image(systemName: "square.stack.3d.up.fill").font(.system(size: 56))
+                .foregroundStyle(.linearGradient(colors: [.mint, .teal, .blue], startPoint: .topLeading, endPoint: .bottomTrailing))
+            Text(m.canCreate ? "创建第一台 Android 设备" : "准备 Android 运行环境").font(.largeTitle.bold())
+            Text(m.canCreate ? "每台设备都有独立的应用和存储空间。" : "配置 Android SDK 后，即可创建设备、安装 APK 和多开应用。")
+                .foregroundStyle(.secondary)
+            Button(m.canCreate ? "新建设备" : "配置运行环境", action: add).controlSize(.large).buttonStyle(.borderedProminent)
+            Button("选择已有 SDK 目录") { m.selectSDK() }.buttonStyle(.link)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    func device(_ d: Device) -> some View {
+        let profile = m.profile(d)
+        let pinned = m.library.favorites[d.name] ?? []
+        let apps = m.packages.sorted { a,b in
+            pinned.contains(a) == pinned.contains(b) ? a < b : pinned.contains(a)
+        }
+        return VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 16) {
+                Image(systemName: profile.width > profile.height ? "ipad.landscape" : "iphone.gen3")
+                    .font(.system(size: 30)).foregroundStyle(.teal)
+                    .frame(width: 60, height: 60).background(.teal.opacity(0.13), in: RoundedRectangle(cornerRadius: 16))
+                VStack(alignment: .leading) {
+                    HStack(spacing: 8) {
+                        Text(d.name).font(.title.bold()).lineLimit(1)
+                        if let group = m.library.group(for: d.name) {
+                            Button { m.present(.scheduler) } label: {
+                                Text(group.name).font(.caption).padding(.horizontal, 8).padding(.vertical, 3)
+                                    .background(Color.teal.opacity(0.14), in: Capsule())
+                            }.buttonStyle(.plain).help("所属分组 · 点击管理分组策略")
+                        }
+                    }
+                    Text(status(d)).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("设备设置", systemImage: "slider.horizontal.3") { m.present(.settings, [d]) }
+                if d.conflict {
+                    Text("操作已暂停").foregroundStyle(.orange)
+                } else if d.serial != nil {
+                    Button("重启", systemImage: "arrow.clockwise") { restartDevice = d }.disabled(!d.ready)
+                    Button("关机", systemImage: "power") { m.run(.stop, on: [d]) }.disabled(!d.ready)
+                } else if m.isQueued(d) {
+                    Button("取消排队", systemImage: "xmark.circle") { m.removeQueued(d) }
+                } else if m.starting[d.name] == nil {
+                    Button("启动", systemImage: "play.fill") { m.boot(d) }.buttonStyle(.borderedProminent)
+                    Button("冷启动") { m.boot(d, cold: true) }
+                } else { ProgressView().controlSize(.small) }
+            }.controlSize(.large)
+            HStack(spacing: 0) {
+                metric("CPU", "\(profile.cores) 核", "cpu")
+                metric("内存", "\(profile.memory) MB", "memorychip")
+                metric("存储", profile.storageGB.map { "\($0) GB" } ?? "—", "internaldrive")
+                metric("分辨率", "\(profile.width) × \(profile.height)", "display")
+                metric("密度", "\(profile.dpi) DPI", "viewfinder")
+                metric("渲染", profile.effectiveRenderer.label, "square.3.layers.3d")
+            }.padding(16).background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
+            HStack {
+                if m.library.pending.contains(d.name) {
+                    Label("配置待启动生效", systemImage: "clock").foregroundStyle(.orange)
+                } else {
+                    Text(m.library.profiles[d.name] == nil ? "使用 AVD 原始配置" : profile.orientation.rawValue + (profile.vulkan ? " · Vulkan 开启" : " · Vulkan 关闭") + (profile.slim ? " · 轻量游戏优化" : ""))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("重命名", systemImage: "pencil") { m.present(.rename, [d]) }.disabled(!m.isOff(d) || m.sdk.manager == nil)
+                Button("复制设备", systemImage: "plus.square.on.square") { m.present(.copy, [d]) }.disabled(!m.isOff(d))
+            }.font(.callout).help("关机后可重命名或复制设备")
+            if d.ready {
+                let latest = m.history[d.name]?.last
+                HStack(spacing: 15) {
+                    Image(systemName: "waveform.path.ecg").foregroundStyle(.teal)
+                    Text("CPU " + metricValue(latest?.cpu, "%"))
+                    Text(metricValue(latest?.memory, " GiB", digits: 2)).help("进程账面内存")
+                    if let advice = latest?.host?.pressure?.advice {
+                        Image(systemName: "memorychip").foregroundStyle(.orange).help(advice).accessibilityLabel(advice)
+                    }
+                    Text(metricValue(latest?.fps, " FPS"))
+                    if let guest = latest?.guest {
+                        Text("剩余 " + metricValue(guest.free, " GB")).foregroundStyle(guest.storageWarning ? Color.orange : .secondary)
+                    }
+                    Spacer()
+                    Button("性能监控") { m.present(.performance, [d]) }
+                }.font(.callout.monospacedDigit())
+            }
+            Divider()
+            HStack {
+                Button("返回", systemImage: "chevron.left") { m.action(.back, d, "已返回") }
+                Button("主页", systemImage: "house") { m.action(.home, d, "已返回主页") }
+                Button("最近任务", systemImage: "rectangle.stack") { m.action(.recents, d, "已打开最近任务") }
+                Spacer()
+                Button("安装 APK", systemImage: "plus") { m.install([d]) }.buttonStyle(.borderedProminent)
+                Menu {
+                    Button("安装到全部运行中的设备（\(m.ready.count)）") { bulk = true }
+                } label: { Image(systemName: "ellipsis") }.fixedSize().disabled(m.ready.count < 2)
+            }.disabled(!d.ready)
+            HStack {
+                Text("已安装应用").font(.headline)
+                Spacer()
+                Button("预览屏幕", systemImage: "camera.viewfinder") {
+                    let sdk = m.sdk
+                    Task {
+                        do {
+                            let data = try await Task.detached { try sdk.preview(on: d) }.value
+                            screen = NSImage(data: data)
+                        } catch { m.error = error.localizedDescription }
+                    }
+                }.disabled(!d.ready)
+            }
+            if d.conflict {
+                ContentUnavailableView("无法核对 Android 设备", systemImage: "exclamationmark.triangle",
+                    description: Text("请关闭对应的 Android Emulator 窗口，再从青屿启动设备。"))
+            } else if m.packages.isEmpty || !d.ready {
+                ContentUnavailableView(d.ready ? "暂无第三方应用" : "等待设备就绪", systemImage: "square.grid.2x2",
+                    description: Text(d.ready ? "选择本机 APK 文件进行安装。" : "Android 将在独立窗口中运行。"))
+            } else {
+                List(apps, id: \.self) { package in
+                    HStack {
+                        Button {
+                            if pinned.contains(package) { m.library.favorites[d.name]?.remove(package) }
+                            else { m.library.favorites[d.name, default: []].insert(package) }
+                        } label: {
+                            Image(systemName: pinned.contains(package) ? "star.fill" : "star")
+                                .foregroundStyle(pinned.contains(package) ? Color.orange : .secondary)
+                        }.buttonStyle(.plain).help("置顶或取消置顶")
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(package).lineLimit(1).help(package)
+                            Text((m.drivers[package] ?? .system).label).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if m.ready.count > 1 {
+                            Menu("重装到") {
+                                ForEach(m.ready.filter { $0.name != d.name }) { other in
+                                    Button(other.name) {
+                                        m.execute("正在传输 APK…", success: "已在 " + other.name + " 安装应用，未复制数据") {
+                                            try $0.installCopy(package, from: d, to: other)
+                                            return nil
+                                        }
+                                    }
+                                }
+                            }.fixedSize().help("只安装 APK，不覆盖已有应用，不复制账号、存档或游戏资源。")
+                            Button("全部打开") {
+                                let targets = m.ready
+                                m.execute("正在多开…", success: "已请求在 \(targets.count) 台设备上打开 \(package)", work: {
+                                    try $0.perform(.launch(package), across: targets)
+                                    return nil
+                                })
+                            }.help("在所有就绪设备上打开此应用")
+                        }
+                        Button("游戏配置") { m.panel = Panel(kind: .game, devices: [d], package: package) }
+                        Button("诊断") {
+                            m.execute("正在采集图形及存储信息…", success: "诊断报告已保存到 ~/Library/Logs/Island") {
+                                try $0.diagnose(package, on: d)
+                                return nil
+                            }
+                        }.help("保存当前应用的图形错误、可用存储和内存信息到本机")
+                        Button("打开") { m.action(.launch(package), d, "已请求打开 \(package)") }
+                    }.padding(.vertical, 6)
+                }.listStyle(.inset)
+            }
+        }.padding(26).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    func metric(_ title: String, _ value: String, _ icon: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(title, systemImage: icon).font(.caption).foregroundStyle(.secondary)
+            Text(value).font(.headline.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.75)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    var environment: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("运行环境").font(.title.bold())
+            Text(m.sdk.root.path).textSelection(.enabled).foregroundStyle(.secondary)
+            Group {
+                check("Android Emulator 和 ADB", m.sdk.missing.isEmpty)
+                check("Android 命令行工具", m.sdk.manager != nil)
+                check(m.sdk.hasAOSPImage ? "Android 15 · ARM64 · 纯净轻量镜像 (AOSP)" : "Android 15 · ARM64 · 系统镜像", m.sdk.hasImage)
+            }
+            Text("配置脚本会在终端中运行。首次配置需要从 Google 官网下载命令行工具，并自行阅读和确认许可。请预留 10 GB 空间。")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button("选择 SDK 目录") { m.selectSDK() }
+                Spacer()
+                Button("完成") { m.setup = false; Task { await m.refresh(manual: true) } }.keyboardShortcut(.cancelAction)
+                Button("在终端配置") { m.configure() }.buttonStyle(.borderedProminent)
+            }
+        }.padding(28).frame(width: 480)
+    }
+    func check(_ title: String, _ ok: Bool) -> some View {
+        Label(title, systemImage: ok ? "checkmark.circle.fill" : "circle.dashed")
+            .foregroundStyle(ok ? Color.teal : .secondary)
+    }
+
+}

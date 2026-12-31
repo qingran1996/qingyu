@@ -1,0 +1,37 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+./Scripts/swift.sh build -c release -debug-info-format none
+app="$PWD/dist/青屿.app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp .build/release/Island "$app/Contents/MacOS/Island.new"
+mv -f "$app/Contents/MacOS/Island.new" "$app/Contents/MacOS/Island"
+icons="$PWD/.build/IconAssets"
+CLANG_MODULE_CACHE_PATH="$PWD/.build/modules" swift Scripts/Icons.swift "$icons"
+for name in Island Player; do
+    if ! cmp -s "$icons/$name.icns" "$app/Contents/Resources/$name.icns"; then
+        cp "$icons/$name.icns" "$app/Contents/Resources/"
+    fi
+done
+cp Scripts/Setup.command "$app/Contents/Resources/"
+cat > "$app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>青屿</string>
+<key>CFBundleIdentifier</key><string>local.island.Android</string>
+<key>CFBundleExecutable</key><string>Island</string>
+<key>CFBundleIconFile</key><string>Island.icns</string>
+<key>CFBundleVersion</key><string>15</string>
+<key>CFBundleShortVersionString</key><string>0.4.2</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSHighResolutionCapable</key><true/>
+</dict></plist>
+PLIST
+plutil -lint "$app/Contents/Info.plist"
+codesign --force --sign - "$app"
+codesign --verify --strict "$app"
+# Finder watches the bundle directory, not just the files in Contents.
+touch "$app"
+echo "$app"

@@ -1,0 +1,7 @@
+.build/
+dist/
+.DS_Store
+.swiftpm/
+.diagnostics/
+开发进度.md
+

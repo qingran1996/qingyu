@@ -1,0 +1,211 @@
+import XCTest
+@testable import Engine
+
+final class EngineTests: XCTestCase {
+    private static let sampleAutoGame = "com.example.astcgame"
+    private var root: URL!
+    private var sdk: Android { Android(root: root, autoAnglePackages: [Self.sampleAutoGame]) }
+
+    private func write(_ path: String, _ script: String) throws {
+        let file = root.appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try ("#!/bin/bash\n" + script).write(to: file, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
+    }
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("SDK test " + UUID().uuidString)
+        try write("emulator/emulator", #"""
+        if [[ "$1" == -list-avds ]]; then printf 'One\nTwo\nThree\n'; else echo "$*" > "$ANDROID_HOME/boot"; fi
+        """#)
+        try write("platform-tools/adb", #"""
+        echo "$*" >> "$ANDROID_HOME/actions"
+        if [[ "$1" == devices ]]; then
+          printf 'List of devices attached\nphysical\tdevice\nemulator-5556\tdevice\nemulator-5554\tdevice\nemulator-5558\toffline\n'
+          exit 0
+        fi
+        case "$2" in
+          emulator-5554) name=One ;;
+          emulator-5556) name=Two ;;
+          *) exit 2 ;;
+        esac
+        shift 2
+        case "$*" in
+          "emu avd name") echo "$name"; echo OK ;;
+          "shell getprop ro.boot.qemu.avd_name") if [[ -f "$ANDROID_HOME/conflict" ]]; then echo Other; else echo "$name"; fi ;;
+          "shell getprop sys.boot_completed; getprop ro.boot.qemu.avd_name") echo 1; if [[ -f "$ANDROID_HOME/conflict" ]]; then echo Other; else echo "$name"; fi ;;
+          "shell pm list packages -3")
+            printf 'package:com.z\npackage:com.a\n'
+            if [[ -f "$ANDROID_HOME/game" ]]; then echo package:com.example.astcgame; fi ;;
+          "shell pm list features")
+            if [[ ! -f "$ANDROID_HOME/no-vulkan" ]]; then echo 'feature:android.hardware.vulkan.version=4202496'; fi ;;
+          "shell cmd package query-activities "*com.example.astcgame) echo "com.example.astcgame/.Launcher" ;;
+          "install -r "*)
+            [[ "$#" == 3 ]] || exit 3
+            if [[ "$name" == Two ]]; then echo 'Failure [INSTALL_FAILED_NO_MATCHING_ABIS]' >&2; exit 1; fi
+            echo Success ;;
+          "shell settings get global "*) cat "$ANDROID_HOME/$5" 2>/dev/null || echo null ;;
+          "shell settings put global "*) echo "$6" > "$ANDROID_HOME/$5" ;;
+          "shell settings delete global "*) rm -f "$ANDROID_HOME/$5" ;;
+          "shell am force-stop "*) exit 0 ;;
+          "shell cmd package query-activities "*com.z) echo "com.z/.Launcher" ;;
+          "shell cmd package query-activities "*) echo "com.a/.Launcher" ;;
+          "shell am start "*) echo Starting ;;
+          "emu kill") echo OK ;;
+          *) exit 4 ;;
+        esac
+        """#)
+    }
+    override func tearDownWithError() throws { try FileManager.default.removeItem(at: root) }
+
+    func testDiscoveryAndTargeting() throws {
+        let ds = try sdk.devices()
+        XCTAssertEqual(ds.map(\.serial), ["emulator-5554", "emulator-5556", nil])
+        XCTAssertEqual(ds.map(\.ready), [true, true, false])
+        XCTAssertEqual(try sdk.packages(on: ds[0]), ["com.a", "com.z"])
+        try sdk.perform(.launch("com.a"), on: ds[1])
+        try sdk.perform(.stop, on: ds[0])
+        let actions = try String(contentsOf: root.appendingPathComponent("actions"))
+        XCTAssertTrue(actions.contains("-s emulator-5556 shell am start --user current -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.a/.Launcher"))
+        XCTAssertTrue(actions.contains("-s emulator-5554 emu kill"))
+        XCTAssertFalse(actions.contains("-s physical"))
+        XCTAssertThrowsError(try sdk.perform(.launch("com.other"), on: ds[0]))
+        XCTAssertThrowsError(try sdk.perform(.launch("a; echo fail"), on: ds[0]))
+    }
+    func testRejectChangedSerial() throws {
+        var d = try sdk.devices()[0]
+        d.serial = "emulator-5556"
+        XCTAssertThrowsError(try sdk.perform(.stop, on: d))
+        XCTAssertFalse(try String(contentsOf: root.appendingPathComponent("actions")).contains("emu kill"))
+    }
+    func testInstall() throws {
+        let ds = try sdk.devices()
+        let apk = root.appendingPathComponent("an app.apk")
+        try sdk.perform(.install(apk), on: ds[0])
+        XCTAssertThrowsError(try sdk.perform(.install(apk), on: ds[1])) {
+            XCTAssertTrue($0.localizedDescription.contains("NO_MATCHING_ABIS"))
+        }
+        XCTAssertThrowsError(try sdk.perform(.install(apk), on: ds[2]))
+        XCTAssertThrowsError(try sdk.perform(.install(root), on: ds[0]))
+    }
+    func testBatchContinuesAfterFailure() throws {
+        let ds = try sdk.devices()
+        let targets = [ds[1], ds[0]]
+        XCTAssertThrowsError(try sdk.perform(.install(root.appendingPathComponent("test.apk")), across: targets)) {
+            XCTAssertTrue($0.localizedDescription.contains("成功 1 台，失败 1 台"))
+            XCTAssertTrue($0.localizedDescription.contains("Two"))
+        }
+        try sdk.perform(.launch("com.a"), across: targets)
+        let log = try String(contentsOf: root.appendingPathComponent("actions"))
+        for serial in ["emulator-5554", "emulator-5556"] {
+            XCTAssertTrue(log.contains("-s \(serial) install -r"))
+            XCTAssertTrue(log.contains("-s \(serial) shell am start"))
+        }
+    }
+
+    func testBoot() throws {
+        let ds = try sdk.devices()
+        XCTAssertThrowsError(try sdk.boot(ds[0], cold: false, logDirectory: root))
+        let process = try sdk.boot(ds[2], cold: true, logDirectory: root)
+        process.waitUntilExit()
+        let args = try String(contentsOf: root.appendingPathComponent("boot")).split(whereSeparator: \.isWhitespace)
+        XCTAssertEqual(Array(args.prefix(3)), ["-avd", "Three", "-port"])
+        XCTAssertTrue(stride(from: 5560, through: 5584, by: 2).contains(Int(args[3]) ?? 0))
+        XCTAssertEqual(args.last, "-no-snapshot-load")
+    }
+
+    func testConflict() throws {
+        let before = try sdk.devices()[0]
+        try write("conflict", "")
+        let after = try sdk.devices()[0]
+        XCTAssertFalse(after.ready)
+        XCTAssertTrue(after.conflict)
+        XCTAssertThrowsError(try sdk.packages(on: before))
+        XCTAssertThrowsError(try sdk.perform(.launch("com.a"), on: before))
+        XCTAssertThrowsError(try sdk.perform(.install(root.appendingPathComponent("test.apk")), on: before))
+        XCTAssertThrowsError(try sdk.perform(.stop, on: before))
+        let log = try String(contentsOf: root.appendingPathComponent("actions"))
+        for command in ["pm list", "am start", "install -r", "emu kill"] { XCTAssertFalse(log.contains(command)) }
+    }
+
+    func testPorts() throws {
+        XCTAssertEqual(try Ports.select(occupied: [5555, 5561, 5562]), 5564)
+        XCTAssertThrowsError(try Ports.select(occupied: Set(5560...5585)))
+    }
+
+    func testDriverPreference() throws {
+        let d = try sdk.devices()[0]
+        let key = root.appendingPathComponent("angle_gl_driver_selection_pkgs")
+        try sdk.setAngle(true, package: "com.a", on: d)
+        XCTAssertEqual(try String(contentsOf: key), "com.a\n")
+        try sdk.setDriver(.native, package: "com.z", on: d)
+        XCTAssertEqual(try String(contentsOf: key), "com.a,com.z\n")
+        XCTAssertEqual(try sdk.gameDrivers(on: d), ["com.a": .angle, "com.z": .native])
+        try sdk.setAngle(false, package: "com.a", on: d)
+        XCTAssertEqual(try sdk.gameDrivers(on: d), ["com.z": .native])
+        try sdk.setAngle(false, package: "com.z", on: d)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: key.path))
+    }
+
+    func testAutomaticGameInstallAndManualOverrides() throws {
+        let d = try sdk.devices()[0]
+        try sdk.setDriver(.native, package: "com.z", on: d)
+        let actions = root.appendingPathComponent("actions")
+        try Data().write(to: actions)
+        try Data().write(to: root.appendingPathComponent("game"))
+        try sdk.perform(.install(root.appendingPathComponent("game.apk")), on: d)
+        XCTAssertEqual(try sdk.gameDrivers(on: d), ["com.z": .native, Self.sampleAutoGame: .angle])
+        XCTAssertFalse(try String(contentsOf: actions).contains("am force-stop"))
+        XCTAssertFalse(try String(contentsOf: actions).contains("am start"))
+        XCTAssertFalse(try sdk.configureRecommendedDriver(for: Self.sampleAutoGame, on: d))
+        for driver in [GameDriver.system, .native, .angle] {
+            try sdk.setDriver(driver, package: Self.sampleAutoGame, on: d)
+            XCTAssertFalse(try sdk.configureRecommendedDriver(for: Self.sampleAutoGame, on: d))
+            XCTAssertEqual(try sdk.gameDrivers(on: d)[Self.sampleAutoGame], driver)
+        }
+    }
+
+    func testGameLaunchChecksVulkanAndExactPackage() throws {
+        let d = try sdk.devices()[0]
+        XCTAssertFalse(try sdk.configureRecommendedDriver(for: Self.sampleAutoGame, on: d))
+        try Data().write(to: root.appendingPathComponent("game"))
+        let disabled = root.appendingPathComponent("no-vulkan")
+        try Data().write(to: disabled)
+        XCTAssertFalse(try sdk.configureRecommendedDriver(for: Self.sampleAutoGame, on: d))
+        XCTAssertTrue(try sdk.gameDrivers(on: d).isEmpty)
+        try FileManager.default.removeItem(at: disabled)
+        try sdk.perform(.launch("com.a"), on: d)
+        XCTAssertTrue(try sdk.gameDrivers(on: d).isEmpty)
+        try sdk.perform(.launch(Self.sampleAutoGame), on: d)
+        XCTAssertEqual(try sdk.gameDrivers(on: d), [Self.sampleAutoGame: .angle])
+        let log = try String(contentsOf: root.appendingPathComponent("actions"))
+        let write = try XCTUnwrap(log.range(of: "angle_gl_driver_selection_values angle"))
+        let launch = try XCTUnwrap(log.range(of: "am start", options: .backwards))
+        XCTAssertLessThan(write.lowerBound, launch.lowerBound)
+    }
+
+    func testCreation() throws {
+        XCTAssertTrue(Android.valid("Island_2"))
+        for name in ["", "../test", "test\n", "-f", String(repeating: "x", count: 49)] {
+            XCTAssertFalse(Android.valid(name))
+        }
+        XCTAssertThrowsError(try sdk.create("New"))
+        try write("cmdline-tools/latest/bin/avdmanager", #"""
+        read answer
+        [[ "$answer" == no ]] || exit 1
+        echo "$*" > "$ANDROID_HOME/created"
+        mkdir "$ANDROID_HOME/New.avd"
+        echo "path=$ANDROID_HOME/New.avd" > "$ANDROID_HOME/New.ini"
+        printf 'disk.dataPartition.path=<temp>\ndisk.dataPartition.size=10G\n' > "$ANDROID_HOME/New.avd/config.ini"
+        """#)
+        try write("system-images/android-35/google_apis/arm64-v8a/system.img", "")
+        let store = AVDStore(base: root)
+        try sdk.create("New", storageGB: Profile().capacity, store: store)
+        XCTAssertEqual(try store.readProfile("New").storageGB, 32)
+        XCTAssertEqual(try store.values(root.appendingPathComponent("New.avd/config.ini"))["hw.gsmModem"], "no")
+        XCTAssertThrowsError(try sdk.create("New", storageGB: 64, store: store))
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("created")), "create avd -n New -k system-images;android-35;google_apis;arm64-v8a -d pixel_6\n")
+        try write("system-images/android-35/default/arm64-v8a/system.img", "")
+        XCTAssertEqual(sdk.preferredImage, Android.aospImage)
+    }
+}
