@@ -58,6 +58,38 @@ struct LaunchQueue: Equatable {
     }()
     var sampling = false
     var ending = false
+    enum PowerState { case awake, sleeping, verifying }
+    @Published private(set) var powerState = PowerState.awake
+    private(set) var powerGeneration = 0
+
+    func handleSleep() {
+        guard !ending, powerState != .sleeping else { return }
+        powerState = .sleeping
+        revision += 1
+        powerGeneration += 1
+        shortcuts.clear()
+        inputQueue.cancelAllOperations()
+        for task in policyWrites.values { task.cancel() }
+        for name in launches.keys {
+            if launches[name]?.recovering != true { launches[name]?.retry?.cancel() }
+            launches[name]?.recovery.pauseForSleep()
+            launches[name]?.health.pauseForSleep()
+        }
+    }
+
+    func handleWake() async {
+        guard !ending, powerState != .verifying else { return }
+        if powerState == .awake { handleSleep() }
+        powerState = .verifying
+        history.removeAll()
+        systemHistory.removeAll()
+        energyTrackers.removeAll()
+        windows.removeAll()
+        message = "系统已唤醒，正在复核模拟器连接…"
+        // The regular polling loop will retry if another operation owns the current scan.
+        await refresh()
+    }
+
     var policyWrites = [String: Task<String, Error>]()
     var energyTrackers = [String: EnergyTracker]()
     @Published var policyNotes = [String:String]()
@@ -133,11 +165,11 @@ struct LaunchQueue: Equatable {
     private var revision = 0
     private var scanning = false
     var current: Device? { devices.first { $0.name == selection } }
-    var ready: [Device] { devices.filter(\.ready) }
+    var ready: [Device] { powerState == .awake ? devices.filter(\.ready) : [] }
     var canCreate: Bool { sdk.manager != nil && sdk.hasImage && sdk.missing.isEmpty }
 
     func refresh(manual: Bool = false) async {
-        guard !scanning, !busy else { return }
+        guard !scanning, !busy, powerState != .sleeping else { return }
         let engine = sdk
         if !engine.missing.isEmpty {
             devices = []
@@ -152,15 +184,24 @@ struct LaunchQueue: Equatable {
             let endpoints: [EmulatorEndpoint] = launches.values.compactMap { launch in
                 guard let endpoint = launch.endpoint, launch.process.isRunning, !launch.stopRequested else { return nil }
                 let verified = devices.contains { $0.name == endpoint.name && $0.ready && $0.serial == endpoint.serial }
-                return verified && launch.recovery.attempts == 0 ? nil : endpoint
+                return powerState == .awake && verified && launch.recovery.attempts == 0 ? nil : endpoint
             }
             let found = try await Task.detached { try engine.devices(checking: endpoints) }.value
             guard engine.root == sdk.root, !busy, stamp == revision else { return }
             if found.contains(where: { library.players[$0.name] == nil }) {
                 library.assignPlayerNumbers(found.map(\.name))
             }
+            let waking = powerState == .verifying
+            powerState = .awake
             checkLaunches(found)
             devices = found
+            if waking {
+                activateInput(for: NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0)
+                let waiting = launches.filter { name, launch in
+                    !launch.stopRequested && launch.process.isRunning && !ready.contains { $0.name == name }
+                }.count
+                message = "唤醒检查完成 · \(ready.count) 台就绪，\(waiting) 台待确认"
+            }
             let validMiniWindows = miniWindows.filter { name, mini in
                 guard let device = found.first(where: { $0.name == name }) else { return false }
                 if device.serial == nil { return kill(mini.pid, 0) == 0 }
@@ -178,7 +219,7 @@ struct LaunchQueue: Equatable {
                     if !session.isRunning {
                         stopDeviceRecording(on: live)
                     }
-                } else if !found.contains(where: { $0.name == name && $0.serial != nil }) {
+                } else if launches[name]?.process.isRunning != true && !found.contains(where: { $0.name == name && $0.serial != nil }) {
                     sdk.discardRecording(session, on: nil)
                     recordings[name] = nil
                     message = "\(name) 已关闭，录屏会话已结束"
@@ -226,7 +267,7 @@ struct LaunchQueue: Equatable {
             let finishedFirstScan = !initialScanDone
             initialScanDone = true
             if old != current || manual { await loadApps() }
-            if finishedFirstScan, let deferred = queuedInboundShortcut {
+            if (finishedFirstScan || waking), let deferred = queuedInboundShortcut {
                 queuedInboundShortcut = nil
                 await processShortcutRequest(deferred)
             }
@@ -538,7 +579,7 @@ struct LaunchQueue: Equatable {
             guard let self else { return }
             var bypassGuardOnce = bypassFirstGuard
             while !Task.isCancelled {
-                while self.busy && !Task.isCancelled {
+                while (self.busy || self.powerState != .awake) && !Task.isCancelled {
                     try? await Task.sleep(for: .milliseconds(250))
                 }
                 guard let q = self.launchQueue, let nextName = q.pending.first else { break }
@@ -609,6 +650,7 @@ struct LaunchQueue: Equatable {
                 }
                 bypassGuardOnce = false
 
+                guard self.powerState == .awake else { continue }
                 guard var activeQ = self.launchQueue, activeQ.pending.first == nextName else { continue }
                 guard let d = self.devices.first(where: { $0.name == nextName }),
                       !d.conflict, d.serial == nil, self.launches[d.name] == nil else {
@@ -686,7 +728,7 @@ struct LaunchQueue: Equatable {
     enum Operation: String { case start = "启动", restart = "重启", stop = "关机" }
 
     func run(_ op: Operation, on targets: [Device], cold: Bool = false) {
-        guard !busy, !targets.isEmpty else { return }
+        guard !busy, powerState == .awake, !targets.isEmpty else { return }
         if op == .start {
             enqueueStart(targets, cold: cold)
             return
@@ -1234,6 +1276,10 @@ struct LaunchQueue: Equatable {
     }
 
     func processShortcutRequest(_ request: ShortcutLaunchRequest) async {
+        guard powerState == .awake else {
+            queuedInboundShortcut = request
+            return
+        }
         if !devices.contains(where: { $0.name == request.deviceName }) {
             await refresh()
         }

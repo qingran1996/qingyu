@@ -131,7 +131,8 @@ extension Model {
     }
 
     func sample() async {
-        guard !busy, !sampling, !ending else { return }
+        guard !busy, !sampling, !ending, powerState == .awake else { return }
+        let generation = powerGeneration
         sampling = true
         defer { sampling = false }
         let sdk = sdk, targets = ready
@@ -146,6 +147,7 @@ extension Model {
         let gpu = machine.gpu
         // Take all host readings before any device can delay the others with ADB.
         let readings = await Task.detached { targets.map { sdk.hostSample($0, gpu: gpu) } }.value
+        guard generation == powerGeneration else { return }
         // Start every spike capture before waiting for any instance's ADB response.
         var spikes = [String: (guest: Task<GuestSample?, Never>, capture: Task<Result<URL, Error>, Never>)]()
         for (d, reading) in zip(targets, readings) {
@@ -191,11 +193,12 @@ extension Model {
                     try? sdk.guestSample(d, readVolume: profile?.muteInBackground == true, previous: previous)
                 }.value
             } else { guest = nil }
-            guard ready.contains(d), self.sdk.root == sdk.root, !ending else { continue }
+            guard generation == powerGeneration, ready.contains(d), self.sdk.root == sdk.root, !ending else { continue }
             if let guest, let verified = await Task.detached(operation: { sdk.verifyExpandedGuest(d, guest: guest) }).value {
                 let pkgText = verified.verifiedPackages.map { "，已核对 \($0) 个应用" } ?? ""
                 message = "\(d.name) 扩容实机核验通过：Android 分区总量 " + metricValue(guest.storage, " GB") + pkgText
             }
+            guard generation == powerGeneration else { return }
             let value = Observation(host: host, guest: guest, cpu: cpu, queriedGuest: query, requestedTrace: trace, spikeRequested: spike)
             if let entry = spikes[d.name] {
                 Task {

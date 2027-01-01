@@ -23,6 +23,8 @@ public struct LaunchHealth {
         started = now
     }
 
+    public mutating func pauseForSleep() { lostSince = nil }
+
     public mutating func observe(_ connection: Connection,
                                  now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Event? {
         guard !finished else { return nil }

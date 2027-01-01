@@ -160,7 +160,13 @@ struct Dashboard: View {
                 }.font(.callout).foregroundStyle(.secondary).padding(14)
             }.navigationTitle(m.current.map { m.playerLabel($0) } ?? "青屿")
         }
-        .disabled(m.busy)
+        .disabled(m.busy || (m.powerState != .awake && !m.devices.isEmpty))
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
+            m.handleSleep()
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
+            Task { await m.handleWake() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in m.endMonitoring() }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didActivateApplicationNotification)) { event in
             if let app = event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {

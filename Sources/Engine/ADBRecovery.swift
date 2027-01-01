@@ -8,6 +8,9 @@ public struct ADBRecovery {
     private var armed = false
     public init() {}
 
+    /// Rediscover the device before retrying. Sleep must not replenish an exhausted budget.
+    public mutating func pauseForSleep() { next = nil }
+
     public mutating func shouldRetry(_ connection: LaunchHealth.Connection,
                                      now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
         switch connection {
