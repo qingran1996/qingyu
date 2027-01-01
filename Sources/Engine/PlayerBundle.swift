@@ -15,10 +15,10 @@ struct PlayerBundle {
         let player = PlayerBundle(sdk: sdk, icon: icon, cache: cache.appendingPathComponent("local.island.Android/Players"))
         let helper = Bundle.main.url(forAuxiliaryExecutable: "PlayerLauncher")
         guard helper != nil else { throw Issue("缺少实例启动器，请重新构建青屿。") }
-        return try player.prepare(identity: identity, deviceName: name, helper: helper)
+        return try player.prepare(identity: identity, deviceName: name, helper: helper, toolbar: ToolbarVisibility.plugin(sdk: sdk))
     }
 
-    func prepare(identity: PlayerIdentity? = nil, deviceName: String = "", helper: URL? = nil) throws -> URL {
+    func prepare(identity: PlayerIdentity? = nil, deviceName: String = "", helper: URL? = nil, toolbar: URL? = nil) throws -> URL {
         let source = sdk.appendingPathComponent("emulator")
         let name = "qemu-system-aarch64"
         let launcher = source.appendingPathComponent("emulator")
@@ -28,7 +28,7 @@ struct PlayerBundle {
         }
         // Rebuild on SDK/app updates. Publish only a complete layout and never
         // replace an executable that's already running in a different instance.
-        let key = try ([launcher, machine, icon] + [helper].compactMap { $0 }).map { file -> String in
+        let key = try ([launcher, machine, icon] + [helper, toolbar].compactMap { $0 }).map { file -> String in
             let a = try fm.attributesOfItem(atPath: file.path)
             let inode = (a[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
             let time = (a[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
@@ -53,6 +53,11 @@ struct PlayerBundle {
         for dir in [bin, resources, qemu] { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
         try fm.copyItem(at: launcher, to: runtime.appendingPathComponent("emulator"))
         try fm.copyItem(at: machine, to: bin.appendingPathComponent(name))
+        if let toolbar {
+            let plugins = bin.appendingPathComponent("generic")
+            try fm.createDirectory(at: plugins, withIntermediateDirectories: false)
+            try fm.copyItem(at: toolbar, to: plugins.appendingPathComponent("libIslandToolbar.dylib"))
+        }
         let destination = resources.appendingPathComponent("Player.icns")
         if let identity {
             try PlayerIcon.write(identity.badge, over: icon, to: destination)

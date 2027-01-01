@@ -237,6 +237,14 @@ struct Dashboard: View {
         }
     }
 
+    private func toolbarButton(_ device: Device) -> some View {
+        let hidden = m.sdk.toolbarHidden(for: device)
+        return Button(hidden ? "显示右侧工具栏" : "隐藏右侧工具栏",
+                      systemImage: hidden ? "sidebar.right" : "eye.slash") {
+            m.toggleToolbar(device, hidden: !hidden)
+        }.disabled(device.conflict || m.busy)
+    }
+
     @ViewBuilder func sidebarRow(_ d: Device) -> some View {
         HStack {
             Text(m.library.players[d.name]?.badge ?? "—")
@@ -262,6 +270,7 @@ struct Dashboard: View {
         .contextMenu {
             Button("切换到模拟器窗口") { m.focusPlayer(d) }.disabled(!d.ready || d.conflict)
             Button("编辑实例标题…") { titleDevice = d }
+            toolbarButton(d)
             Button("一键截图") { m.captureScreenshot(on: d) }.disabled(!d.ready || d.conflict || m.capturingMedia.contains(d.name))
             Button("截图与录屏…") { m.present(.media, [d]) }.disabled(!d.ready || d.conflict)
             Button("输入控制…") { m.present(.input, [d]) }.disabled(!d.ready || d.conflict)
@@ -381,6 +390,7 @@ struct Dashboard: View {
                     Button(mini ? "退出迷你模式" : "进入迷你模式", systemImage: mini ? "arrow.up.left.and.arrow.down.right" : "pip.enter") {
                         m.changeWindow(d, action: .mini)
                     }.disabled(!available)
+                    toolbarButton(d)
                     Button("窗口置顶", systemImage: "pin") { m.changeWindow(d, action: .pin(true)) }.disabled(!available)
                     Button("取消置顶", systemImage: "pin.slash") { m.changeWindow(d, action: .pin(false)) }.disabled(!available)
                     Divider()

@@ -253,7 +253,13 @@ public struct Android: Sendable {
                 ? ["-grpc-use-token", "-grpc", String(ClipboardEndpoint.port(for: port))] : []
             let args = ["-avd", device.name, "-port", String(port)] + control + snapArgs + flags
             let p = process("emulator/emulator", args)
-            if let launcher { p.executableURL = launcher }
+            if let launcher {
+                p.executableURL = launcher
+                if ToolbarVisibility.plugin(sdk: root) != nil, let dir = try? AVDStore.standard.directory(device.name) {
+                    // A read-only preference directory must not prevent a normal boot.
+                    try? ToolbarVisibility(avd: dir).configure(p)
+                }
+            }
             p.standardOutput = log
             p.standardError = log
             try InstanceLogs.attach(log, to: p)

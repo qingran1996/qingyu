@@ -149,3 +149,25 @@ private struct EmulatorPin {
         }
     }
 }
+
+extension Model {
+    func toggleToolbar(_ device: Device, hidden: Bool) {
+        guard !busy, !device.conflict, devices.contains(device) else { return }
+        let engine = sdk
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                let applied = try await Task.detached {
+                    try engine.setToolbarHidden(hidden, for: device)
+                }.value
+                let action = hidden ? "隐藏" : "显示"
+                if applied {
+                    message = "\(device.name) 已\(action)右侧工具栏"
+                } else {
+                    message = "已保存设置，下次从青屿开发版启动 \(device.name) 时\(action)右侧工具栏"
+                }
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+}
