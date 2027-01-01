@@ -81,8 +81,10 @@ public struct Profile: Codable, Equatable {
         let base = ["-cores", String(cores), "-memory", String(memory), "-skin", "\(width)x\(height)",
                     "-gpu", effectiveRenderer.rawValue]
         let vk = vulkan ? "Vulkan" : "-Vulkan"
+        // Emulator 37.3.10 crashes in amodem_state_save during Quick Boot saves
+        // when forcing the legacy modem backend with hw.gsmModem=no.
         let features = slim
-            ? ["-no-boot-anim", "-no-sim", "-feature", vk + ",-ModemSimulator,-VirtualScene,-ScreenRecording"]
+            ? ["-no-boot-anim", "-no-sim", "-feature", vk + ",-VirtualScene,-ScreenRecording"]
             : ["-feature", vk]
         // API 35 launcher raises -memory below 2560 MB unless QEMU -m overrides it at the tail.
         let qemuTail = (slim || memory < 2560) ? ["-qemu", "-m", String(memory)] : []

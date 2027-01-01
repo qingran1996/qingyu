@@ -4,7 +4,7 @@ import XCTest
 final class ConfigurationTests: XCTestCase {
     func testLaunchFlags() throws {
         var p = Profile()
-        XCTAssertEqual(try p.arguments(), ["-cores","4","-memory","2048","-skin","1600x900","-gpu","auto","-no-boot-anim","-no-sim","-feature","Vulkan,-ModemSimulator,-VirtualScene,-ScreenRecording","-qemu","-m","2048"])
+        XCTAssertEqual(try p.arguments(), ["-cores","4","-memory","2048","-skin","1600x900","-gpu","auto","-no-boot-anim","-no-sim","-feature","Vulkan,-VirtualScene,-ScreenRecording","-qemu","-m","2048"])
         p.slim = false
         p.memory = 4096
         XCTAssertEqual(try p.arguments(), ["-cores","4","-memory","4096","-skin","1600x900","-gpu","auto","-feature","Vulkan"])
@@ -27,6 +27,20 @@ final class ConfigurationTests: XCTestCase {
         p.shortEdge = 720
         p.dpi = 500
         XCTAssertThrowsError(try p.arguments())
+    }
+
+    func testSlimQuickBootKeepsSDKModemBackend() throws {
+        for vulkan in [true, false] {
+            var profile = Profile()
+            profile.slim = true
+            profile.vulkan = vulkan
+            let args = try profile.arguments()
+            let feature = try XCTUnwrap(args.firstIndex(of: "-feature"))
+            XCTAssertFalse(args[feature + 1].split(separator: ",").contains("-ModemSimulator"))
+            XCTAssertTrue(args.contains("-no-sim"))
+            XCTAssertFalse(args.contains("-no-snapshot-save"))
+            XCTAssertFalse(args.contains("-no-snapshot"))
+        }
     }
 
     func testTemplatesBatchAndLegacyMigration() throws {
