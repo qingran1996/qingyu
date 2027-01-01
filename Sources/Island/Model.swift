@@ -76,6 +76,7 @@ struct LaunchQueue: Equatable {
     private var initialScanDone = false
     func endMonitoring() {
         ending = true
+        for launch in launches.values { launch.retry?.cancel() }
         appMetadataTask?.cancel()
         appMetadataTask = nil
         pendingAppLaunches.removeAll()
@@ -120,7 +121,7 @@ struct LaunchQueue: Equatable {
             if let data = try? JSONEncoder().encode(library) { UserDefaults.standard.set(data, forKey: "IslandLibrary") }
         }
     }
-    private var launchEngine: Android {
+    var launchEngine: Android {
         var engine = sdk
         engine.players = library.players
         return engine
@@ -148,7 +149,12 @@ struct LaunchQueue: Equatable {
         let old = current
         let stamp = revision
         do {
-            let found = try await Task.detached { try engine.devices() }.value
+            let endpoints: [EmulatorEndpoint] = launches.values.compactMap { launch in
+                guard let endpoint = launch.endpoint, launch.process.isRunning, !launch.stopRequested else { return nil }
+                let verified = devices.contains { $0.name == endpoint.name && $0.ready && $0.serial == endpoint.serial }
+                return verified && launch.recovery.attempts == 0 ? nil : endpoint
+            }
+            let found = try await Task.detached { try engine.devices(checking: endpoints) }.value
             guard engine.root == sdk.root, !busy, stamp == revision else { return }
             if found.contains(where: { library.players[$0.name] == nil }) {
                 library.assignPlayerNumbers(found.map(\.name))
@@ -179,7 +185,7 @@ struct LaunchQueue: Equatable {
                 }
             }
             if current == nil { selection = found.first?.name }
-            for name in starting.keys {
+            for name in starting.keys where launches[name]?.recovering != true {
                 if let d = found.first(where: { $0.name == name && $0.ready && !$0.conflict }) {
                     let active = launchedProfiles.removeValue(forKey: name) ?? self.profile(d)
                     var newlyDisabled = 0
@@ -620,9 +626,9 @@ struct LaunchQueue: Equatable {
                 let engine = self.launchEngine
                 do {
                     let p = try await Task.detached {
-                        try engine.boot(d, cold: fresh, profile: profile)
+                        try engine.managedBoot(d, cold: fresh, profile: profile)
                     }.value
-                    self.track(p, on: d, profile: profile)
+                    self.track(p.process, on: d, profile: profile, snapshot: p.snapshot)
                     if Task.isCancelled { return }
                     if var afterQ = self.launchQueue {
                         afterQ.pending.removeAll { $0 == nextName }
@@ -689,7 +695,10 @@ struct LaunchQueue: Equatable {
         panel = nil
         busy = true
         revision += 1
-        for d in targets { policyWrites[d.name]?.cancel() }
+        for d in targets {
+            launches[d.name]?.retry?.cancel()
+            policyWrites[d.name]?.cancel()
+        }
         let engine = launchEngine
         Task {
             var failures = [String]()
@@ -860,9 +869,9 @@ struct LaunchQueue: Equatable {
         Task {
             do {
                 let p = try await Task.detached {
-                    try engine.boot(d, cold: fresh, profile: profile, snapshot: name)
+                    try engine.managedBoot(d, cold: fresh, profile: profile, snapshot: name)
                 }.value
-                track(p, on: d, profile: profile)
+                track(p.process, on: d, profile: profile, snapshot: p.snapshot)
                 message = "已请求从快照「\(name)」启动 \(d.name)"
             } catch {
                 self.error = error.localizedDescription
@@ -1099,6 +1108,7 @@ struct LaunchQueue: Equatable {
         windows.removeAll()
         policyNotes.removeAll()
         energyTrackers.removeAll()
+        for launch in launches.values { launch.retry?.cancel() }
         sdk = Android(root: url)
         UserDefaults.standard.set(url, forKey: "sdk")
         devices = []; selection = nil; packages = []; appCatalogItems = [:]

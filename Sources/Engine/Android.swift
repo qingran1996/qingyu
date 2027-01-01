@@ -125,7 +125,7 @@ public struct Android: Sendable {
     func adb(_ args: [String], timeout: Double = 10) throws -> String {
         try run("platform-tools/adb", args, timeout: timeout)
     }
-    private func avdName(_ serial: String) throws -> String? {
+    func avdName(_ serial: String) throws -> String? {
         try adb(["-s", serial, "emu", "avd", "name"], timeout: 4).split(whereSeparator: \.isNewline).first.map(String.init)
     }
     private func matchesGuest(_ d: Device) throws -> Bool {
@@ -141,7 +141,7 @@ public struct Android: Sendable {
         return d.target
     }
 
-    public func devices() throws -> [Device] {
+    public func devices(checking endpoints: [EmulatorEndpoint] = []) throws -> [Device] {
         var devices = try run("emulator/emulator", ["-list-avds"]).split(whereSeparator: \.isNewline)
             .map { Device(name: String($0)) }
         if devices.isEmpty { return [] }
@@ -164,6 +164,14 @@ public struct Android: Sendable {
                 devices[i].conflict = !devices[i].ready
             }
         }
+        for endpoint in endpoints {
+            guard let index = devices.firstIndex(where: { $0.name == endpoint.name }),
+                  devices[index].ready else { continue }
+            if devices[index].serial != endpoint.serial || !endpoint.ownsPorts() {
+                devices[index].ready = false
+                devices[index].conflict = true
+            }
+        }
         return devices
     }
     public static func valid(_ name: String) -> Bool {
@@ -183,6 +191,26 @@ public struct Android: Sendable {
         _ = try? store.configureHardware(Profile(), for: Device(name: name))
     }
     public func boot(_ device: Device, cold: Bool, profile: Profile? = nil, snapshot: String? = nil, logDirectory: URL? = nil) throws -> Process {
+        try launch(device, cold: cold, profile: profile, snapshot: snapshot, logDirectory: logDirectory,
+                   protect: false, recovery: false).process
+    }
+
+    public func managedBoot(_ device: Device, cold: Bool, profile: Profile, snapshot: String? = nil) throws -> ManagedBoot {
+        try launch(device, cold: cold, profile: profile, snapshot: snapshot, logDirectory: nil,
+                   protect: true, recovery: false)
+    }
+
+    public func recoverSnapshotBoot(_ device: Device, profile: Profile) throws -> Process {
+        guard let current = try devices().first(where: { $0.name == device.name }),
+              current.serial == nil, !current.conflict else { throw Issue("设备已连接或身份不明确，已取消冷启动。") }
+        _ = try AVDStore.standard.offline(current)
+        try Task.checkCancellation()
+        return try launch(current, cold: true, profile: profile, snapshot: nil, logDirectory: nil,
+                          protect: false, recovery: true).process
+    }
+
+    private func launch(_ device: Device, cold: Bool, profile: Profile?, snapshot: String?,
+                        logDirectory: URL?, protect: Bool, recovery: Bool) throws -> ManagedBoot {
         guard device.serial == nil else { throw Issue("设备已启动") }
         if let snapshot, !SnapshotEntry.validName(snapshot) {
             throw Issue("快照名称无效。")
@@ -205,8 +233,22 @@ public struct Android: Sendable {
         try Data().write(to: url)
         let log = try FileHandle(forWritingTo: url)
         let launcher = try PlayerBundle.launcher(for: root, name: device.name, identity: players[device.name])
-        let snapArgs: [String] = fresh ? ["-no-snapshot-load"] : (snapshot.map { ["-snapshot", $0] } ?? [])
-        return try Ports.start { port in
+        let snapArgs: [String]
+        if recovery { snapArgs = ["-no-snapshot"] }
+        else if fresh { snapArgs = ["-no-snapshot-load"] }
+        else if let snapshot { snapArgs = ["-snapshot", snapshot, "-no-snapshot-save"] }
+        else { snapArgs = [] }
+        var attempt: SnapshotAttempt?
+        if protect && !fresh {
+            let dir = try AVDStore.standard.offline(device)
+            let name = snapshot ?? "default_boot"
+            if snapshot != nil || FileManager.default.fileExists(atPath: dir.appendingPathComponent("snapshots/default_boot").path) {
+                attempt = try SnapshotAttempt.protect(directory: dir, name: name, log: url)
+            }
+        }
+        var launched = false
+        defer { if !launched { attempt?.discardTemporaryCopy() } }
+        let process = try Ports.start { port in
             let control = profile?.clipboardEnabled == true
                 ? ["-grpc-use-token", "-grpc", String(ClipboardEndpoint.port(for: port))] : []
             let args = ["-avd", device.name, "-port", String(port)] + control + snapArgs + flags
@@ -216,6 +258,8 @@ public struct Android: Sendable {
             p.standardError = log
             return p
         }
+        launched = true
+        return ManagedBoot(process: process, snapshot: attempt)
     }
     public enum Action { case stop, install(URL), launch(String), back, home, recents }
     public func packages(on device: Device) throws -> [String] {
