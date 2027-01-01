@@ -221,6 +221,8 @@ struct BatchManager: View {
                     .font(.caption).foregroundStyle(.secondary)
                 Button("调度与分组设置…") { m.present(.scheduler) }
                     .buttonStyle(.link).font(.caption)
+                Button("配置导入与导出…") { m.present(.configTransfer) }
+                    .buttonStyle(.link).font(.caption)
                 Spacer()
             }
         }.padding(24).frame(width: 700, height: 460)

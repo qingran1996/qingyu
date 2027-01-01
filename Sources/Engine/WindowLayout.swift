@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-public enum WindowLayoutMode: String, Codable, CaseIterable {
+public enum WindowLayoutMode: String, Codable, CaseIterable, Sendable {
     case smartGrid = "智能网格"
     case focusPrimary = "主副聚焦"
     case horizontal = "横向并排"

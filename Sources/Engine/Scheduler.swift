@@ -1,6 +1,6 @@
 import Foundation
 
-public struct SchedulePolicy: Codable, Equatable {
+public struct SchedulePolicy: Codable, Equatable, Sendable {
     public static let staggerRange = 0...60
     public static let loadLimitRange = 60...95
     public static let swapLimitRange = 128...2048
@@ -109,13 +109,13 @@ public enum LaunchGuard {
     }
 }
 
-public enum GroupMutePolicy: String, Codable, CaseIterable {
+public enum GroupMutePolicy: String, Codable, CaseIterable, Sendable {
     case inherit = "跟随单机"
     case mute = "后台静音"
     case keep = "保持声音"
 }
 
-public struct DeviceGroup: Codable, Equatable, Identifiable {
+public struct DeviceGroup: Codable, Equatable, Identifiable, Sendable {
     public var id: String
     public var name: String
     public var mode: SessionMode

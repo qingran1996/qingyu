@@ -390,6 +390,99 @@ struct LaunchQueue: Equatable {
         }
     }
 
+    func configurationImportOptions(
+        sections: Set<ConfigurationSection>,
+        conflictPolicy: ImportConflictPolicy,
+        onlyExistingDevices: Bool
+    ) -> ConfigurationImportOptions {
+        let validDevices = devices.filter { !$0.conflict }
+        let known: Set<String>? = onlyExistingDevices ? Set(devices.map(\.name)) : nil
+        let currentProfiles = Dictionary(uniqueKeysWithValues: validDevices.map { ($0.name, profile($0)) })
+        let readySet = Set(ready.map(\.name))
+        return ConfigurationImportOptions(
+            sections: sections,
+            conflictPolicy: conflictPolicy,
+            knownDevices: known,
+            currentDeviceProfiles: currentProfiles,
+            readyDevices: readySet
+        )
+    }
+
+    @discardableResult
+    func exportConfiguration(sections: Set<ConfigurationSection>, includeLiveDevices: Bool, to url: URL) -> Bool {
+        do {
+            let liveProfiles: [String: Profile]? = includeLiveDevices
+                ? Dictionary(uniqueKeysWithValues: devices.filter { !$0.conflict }.map { ($0.name, profile($0)) })
+                : nil
+            let archive = try library.exportConfiguration(sections: sections, resolvedProfiles: liveProfiles)
+            try archive.write(to: url)
+            message = "已导出配置文件 · " + url.lastPathComponent
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
+    @discardableResult
+    func applyConfigurationImport(_ archive: ConfigurationArchive,
+                                  options: ConfigurationImportOptions,
+                                  restart: Bool) -> Bool {
+        let previousLibrary = library
+        let previousData = UserDefaults.standard.data(forKey: "IslandLibrary")
+        do {
+            var candidate = library
+            var encodedData: Data?
+            let plan = try candidate.importConfiguration(archive, options: options) { updated in
+                encodedData = try JSONEncoder().encode(updated)
+            }
+            guard let payload = encodedData else {
+                throw Issue("配置编码校验未完成，已回滚导入。")
+            }
+            UserDefaults.standard.set(payload, forKey: "IslandLibrary")
+            library = candidate
+
+            if options.sections.contains(.defaultsAndSchedule) {
+                let nextAuto = LaunchGuard.shouldAutoSaveEnergy(
+                    readings: systemHistory,
+                    policy: library.schedule,
+                    currentlyActive: autoEnergyActive
+                )
+                autoEnergyActive = nextAuto
+            }
+            if options.sections.contains(.keyMaps) {
+                activateInput(for: NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0)
+            }
+            for d in ready {
+                policyWrites[d.name]?.cancel()
+                sessionModes[d.name] = nil
+                energyTrackers[d.name] = nil
+            }
+            if restart {
+                let restartSet = Set(plan.restartRequiredDevices)
+                let targets = devices.filter { restartSet.contains($0.name) && $0.ready }
+                if !targets.isEmpty {
+                    run(.restart, on: targets)
+                    return true
+                }
+            }
+            message = "已导入 \(plan.appliedCount) 项配置（新增 \(plan.additions.count)，覆盖 \(plan.overwrites.count)）"
+            if !sampling, !ready.isEmpty {
+                Task { await sample() }
+            }
+            return true
+        } catch {
+            library = previousLibrary
+            if let previousData {
+                UserDefaults.standard.set(previousData, forKey: "IslandLibrary")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "IslandLibrary")
+            }
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
     func batchTargets(for targets: [Device]) -> [BatchProfileTarget] {
         targets.map { d in
             let state: BatchDeviceRunState

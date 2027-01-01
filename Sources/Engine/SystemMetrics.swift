@@ -84,7 +84,7 @@ public enum Headroom: Equatable {
     }
 }
 
-public enum SessionMode: String, Codable, CaseIterable {
+public enum SessionMode: String, Codable, CaseIterable, Sendable {
     case saved = "跟随设置"
     case full = "不限制"
     case thirty = "30 FPS"
