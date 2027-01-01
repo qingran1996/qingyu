@@ -55,6 +55,7 @@ struct Dashboard: View {
     @State private var titleDevice: Device?
     @State private var pendingDrop: FileDrop?
     @State private var targetingFiles = false
+    @State private var showingLogs = false
     @State private var bulk = false
     @State private var screen: NSImage?
     @State private var restartDevice: Device?
@@ -136,6 +137,7 @@ struct Dashboard: View {
                     }
                     Divider()
                     Button("默认设置与模板", systemImage: "slider.horizontal.3") { m.present(.defaults) }
+                    Button("运行日志与诊断", systemImage: "doc.text.magnifyingglass") { showingLogs = true }
                     Button("运行环境", systemImage: "gearshape") { m.setup = true }
                 }.buttonStyle(.plain).frame(maxWidth: .infinity, alignment: .leading).padding()
             }
@@ -199,6 +201,7 @@ struct Dashboard: View {
                 Button("重启") { m.run(.restart, on: [device]) }
             }
         } message: { Text("请先保存游戏进度。重启将应用已保存的设备设置。") }
+        .sheet(isPresented: $showingLogs) { LogPanel(m) }
         .sheet(isPresented: $m.setup) { environment }
         .alert("操作提示", isPresented: Binding(get: { m.error != nil }, set: { if !$0 { m.error = nil } })) {
             Button("好") { m.error = nil }

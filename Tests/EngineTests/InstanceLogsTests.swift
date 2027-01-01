@@ -66,4 +66,37 @@ final class InstanceLogsTests: XCTestCase {
         XCTAssertTrue(try String(contentsOf: url).contains("example"))
         XCTAssertEqual(try store.prune(days: 1, limit: 1), 1)
     }
+
+    func testExportUsesOnlyFiveSelectedSummariesWithoutRawContent() throws {
+        _ = try make("Other", text: "PANIC: other-secret")
+        _ = try make("Lab", days: 8, text: "out of memory")
+        for n in 0..<5 {
+            _ = try make("Lab", days: n, text: "Failed to load snapshot 'private-name' grpc.token=SECRET /Users/demo\n[Island] exit=7\n")
+        }
+        let zip = root.appendingPathComponent("report.zip")
+        try store.export(device: "Lab", to: zip)
+        let extract = Process()
+        extract.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        extract.arguments = ["-x", "-k", zip.path, root.path]
+        try extract.run()
+        extract.waitUntilExit()
+        XCTAssertEqual(extract.terminationStatus, 0)
+        let files = try FileManager.default.contentsOfDirectory(at: root.appendingPathComponent("QingYu"), includingPropertiesForKeys: nil)
+        XCTAssertEqual(files.count, 6)
+        let text = try files.map { try String(contentsOf: $0) }.joined()
+        XCTAssertTrue(text.contains("快照加载失败"))
+        XCTAssertTrue(text.contains("退出码 7"))
+        for excluded in ["SECRET", "private-name", "/Users/", "内存不足", "模拟器严重错误"] {
+            XCTAssertFalse(text.contains(excluded))
+        }
+    }
+
+    func testInvalidOrAbsentInstanceDoesNotOverwriteDestination() throws {
+        let destination = try make("Lab").deletingLastPathComponent().appendingPathComponent("saved.zip")
+        try Data("keep".utf8).write(to: destination)
+        for device in ["../Lab", "Missing"] {
+            XCTAssertThrowsError(try store.export(device: device, to: destination))
+        }
+        XCTAssertEqual(try String(contentsOf: destination), "keep")
+    }
 }
