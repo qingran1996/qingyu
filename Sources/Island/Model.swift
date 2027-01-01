@@ -931,6 +931,40 @@ struct LaunchQueue: Equatable {
 
     func boot(_ d: Device, cold: Bool = false) { run(.start, on: [d], cold: cold) }
 
+    func createFullDeviceBackup(
+        for device: Device,
+        to destinationURL: URL,
+        onComplete: @escaping (DeviceBackupVerificationReport) -> Void = { _ in }
+    ) {
+        guard !busy else { return }
+        guard isOff(device) else {
+            self.error = "请先关闭 \(device.name)，等模拟器进程完全退出后再创建完整备份。"
+            return
+        }
+        busy = true
+        revision += 1
+        let engine = sdk
+        let currentLibrary = library
+        message = "正在准备备份 \(device.name)…"
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let report = try await Task.detached { [weak self] in
+                    try engine.createDeviceBackup(for: device, to: destinationURL, library: currentLibrary) { step in
+                        Task { @MainActor in self?.message = step }
+                    }
+                }.value
+                self.message = "已完成 \(device.name) 完整备份并核验清单（\(DiskFormatting.bytes(report.archiveBytes))）"
+                onComplete(report)
+            } catch {
+                self.error = error.localizedDescription
+                self.message = "完整备份未完成"
+            }
+            self.busy = false
+            await self.refresh()
+        }
+    }
+
     func expandDeviceStorage(_ d: Device, to targetGB: Int, onComplete: @escaping () -> Void = {}) {
         guard !busy else { return }
         if isQueued(d) { removeQueued(d) }

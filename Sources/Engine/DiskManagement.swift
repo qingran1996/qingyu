@@ -68,7 +68,7 @@ public struct Ext4Superblock: Equatable {
     }
 }
 
-public struct SnapshotEntry: Identifiable, Equatable {
+public struct SnapshotEntry: Identifiable, Equatable, Sendable {
     public var id: String { name }
     public let name: String
     public let bytes: UInt64
@@ -122,7 +122,7 @@ public enum ExpansionEngineMode: Equatable {
     }
 }
 
-public struct PreflightCheck: Identifiable, Equatable {
+public struct PreflightCheck: Identifiable, Equatable, Sendable {
     public let id: String
     public let title: String
     public let detail: String

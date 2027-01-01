@@ -266,6 +266,7 @@ struct Dashboard: View {
             Button("输入控制…") { m.present(.input, [d]) }.disabled(!d.ready || d.conflict)
             Button("设备设置") { m.present(.settings, [d]) }
             Button("存储扩容与快照…") { m.panel = Panel(kind: .settings, devices: [d], initialSection: 3) }
+            Button("完整归档备份…") { m.present(.deviceBackup, [d]) }
             Menu("所属分组") {
                 let assigned = m.library.groupMap[d.name]
                 Button(assigned == nil ? "✓ 未分组" : "未分组") { m.assignGroup(nil, to: [d]) }
@@ -393,6 +394,7 @@ struct Dashboard: View {
                     .help("记住后，通过青屿关机或重启时更新位置，下次启动自动恢复")
                 Button("重命名", systemImage: "pencil") { m.present(.rename, [d]) }.disabled(!m.isOff(d) || m.sdk.manager == nil)
                 Button("复制设备", systemImage: "plus.square.on.square") { m.present(.copy, [d]) }.disabled(!m.isOff(d))
+                Button("完整备份", systemImage: "archivebox") { m.present(.deviceBackup, [d]) }.disabled(!m.isOff(d))
             }.font(.callout).help("关机后可重命名或复制设备")
             if d.ready {
                 let latest = m.history[d.name]?.last

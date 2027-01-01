@@ -36,6 +36,7 @@ struct DeviceStorageSection: View {
                 }
                 snapshotsSection(report)
                 reclaimSection(report)
+                fullArchiveBackupSection(report)
             } else if let reportError {
                 Section("磁盘检查") {
                     Text(reportError).foregroundStyle(.orange)
@@ -297,6 +298,21 @@ struct DeviceStorageSection: View {
                         m.reclaimDeviceSpace(device, clearQuickboot: clearQuickboot) { reload() }
                     }.disabled(m.busy || !report.isOffline)
                 }
+            }
+        }
+    }
+
+    private func fullArchiveBackupSection(_ report: StorageReport) -> some View {
+        Section("完整设备归档备份") {
+            HStack {
+                Text("关机状态下将虚拟磁盘、加密密钥、全部快照、设备参数与镜像依赖打包为带 SHA-256 校验清单的归档文件。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("完整备份与核验…") {
+                    m.present(.deviceBackup, [device])
+                }
+                .disabled(m.busy)
             }
         }
     }
