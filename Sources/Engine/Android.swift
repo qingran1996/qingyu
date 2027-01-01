@@ -227,7 +227,7 @@ public struct Android: Sendable {
         if fresh, snapshot != nil {
             throw Issue("当前存在待生效的硬件变更，需先执行冷启动，暂不能加载旧快照。")
         }
-        let logs = logDirectory ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Island")
+        let logs = try logDirectory ?? InstanceLogs.standard.directory(device.name)
         try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
         let url = logs.appendingPathComponent(UUID().uuidString + ".log")
         try Data().write(to: url)
@@ -256,6 +256,7 @@ public struct Android: Sendable {
             if let launcher { p.executableURL = launcher }
             p.standardOutput = log
             p.standardError = log
+            try InstanceLogs.attach(log, to: p)
             return p
         }
         launched = true

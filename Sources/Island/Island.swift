@@ -168,9 +168,14 @@ struct Dashboard: View {
         .onDisappear { m.endMonitoring() }
         .task {
             m.ending = false
+            var nextCleanup = Date.distantPast
             await m.refresh(manual: true)
             await m.sample()
             while !Task.isCancelled {
+                if Date() >= nextCleanup {
+                    nextCleanup = Date().addingTimeInterval(86400)
+                    Task.detached(priority: .utility) { _ = try? InstanceLogs.standard.maintain() }
+                }
                 do { try await Task.sleep(for: .seconds(5)) } catch { break }
                 await m.refresh()
                 await m.sample()

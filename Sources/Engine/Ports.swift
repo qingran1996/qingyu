@@ -13,7 +13,7 @@ enum Ports {
         throw Issue("没有空闲的模拟器端口对（5560–5585）。")
     }
 
-    static func start(_ make: (Int) -> Process) throws -> Process {
+    static func start(_ make: (Int) throws -> Process) throws -> Process {
         lock.lock()
         defer { lock.unlock() }
         launches = launches.filter { $0.value.isRunning }
@@ -33,7 +33,7 @@ enum Ports {
             }
         }
         let port = try select(occupied: occupied)
-        let process = make(port)
+        let process = try make(port)
         try process.run()
         launches[port] = process
         return process
