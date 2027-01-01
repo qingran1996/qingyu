@@ -6,7 +6,7 @@ struct Panel: Identifiable {
         case input = "输入控制", media = "截图与录屏", shortcut = "创建快捷方式"
         case performance = "性能监控", center = "多开性能中心", scheduler = "智能资源调度"
         case create = "新建设备", rename = "重命名设备", copy = "复制设备"
-        case settings = "设备设置", defaults = "默认设置", batch = "批量管理", game = "游戏配置"
+        case settings = "设备设置", batchSettings = "批量配置", defaults = "默认设置", batch = "批量管理", game = "游戏配置"
     }
     let id = UUID()
     let kind: Kind
@@ -22,6 +22,7 @@ struct WorkspaceSheet: View {
     var body: some View {
         switch panel.kind {
         case .settings, .defaults: SettingsEditor(m: m, panel: panel)
+        case .batchSettings: BatchSettingsEditor(m: m, devices: panel.devices)
         case .create, .copy, .rename: NameEditor(m: m, panel: panel)
         case .batch: BatchManager(m: m)
         case .center: PerformanceCenter(m: m)

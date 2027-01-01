@@ -79,8 +79,11 @@ struct Dashboard: View {
                                 Text("\(group.name) · \(online)/\(members.count)")
                                 Spacer()
                                 Menu {
+                                    let editable = members.filter { !$0.conflict }
                                     Button("错峰启动本组 (\(off.count))") { m.startGroup(group) }
                                         .disabled(off.isEmpty)
+                                    Button("按字段配置本组 (\(editable.count))…") { m.present(.batchSettings, editable) }
+                                        .disabled(editable.isEmpty)
                                     Button("排列本组窗口 (\(online))") { m.tileWindows(group: group) }
                                         .disabled(online == 0)
                                     Button("关机本组 (\(online))") { m.run(.stop, on: members.filter(\.ready)) }

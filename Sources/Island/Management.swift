@@ -203,7 +203,7 @@ struct BatchManager: View {
                     m.panel = nil
                     Task { try? await Task.sleep(for: .milliseconds(300)); m.install(targets) }
                 }.disabled(ready.isEmpty)
-                Button("统一设置") { configure = true }.disabled(selected.isEmpty)
+                Button("按字段配置") { configure = true }.disabled(selected.isEmpty)
                 if !m.library.groups.isEmpty {
                     Menu("归入分组") {
                         ForEach(m.library.groups) { g in
@@ -225,7 +225,7 @@ struct BatchManager: View {
             }
         }.padding(24).frame(width: 700, height: 460)
         .sheet(isPresented: $configure) {
-            SettingsEditor(m: m, panel: Panel(kind: .settings, devices: selected))
+            BatchSettingsEditor(m: m, devices: selected)
         }
         .alert("确认执行批量操作？", isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } })) {
             Button("取消", role: .cancel) {}

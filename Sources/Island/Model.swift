@@ -390,6 +390,60 @@ struct LaunchQueue: Equatable {
         }
     }
 
+    func batchTargets(for targets: [Device]) -> [BatchProfileTarget] {
+        targets.map { d in
+            let state: BatchDeviceRunState
+            if d.ready {
+                state = .ready
+            } else if isOff(d) {
+                state = .offline
+            } else {
+                state = .starting
+            }
+            return BatchProfileTarget(
+                name: d.name,
+                current: profile(d),
+                state: state,
+                alreadyPending: library.pending.contains(d.name)
+            )
+        }
+    }
+
+    @discardableResult
+    func applyBatch(_ draft: Profile, fields: Set<ProfileField>, for targets: [Device], restart: Bool) -> Bool {
+        do {
+            var updated = library
+            let plan = try updated.applyBatch(draft, fields: fields, to: batchTargets(for: targets))
+            library = updated
+            let changedNames = Set(plan.changedDevices.map(\.name))
+            for d in targets where changedNames.contains(d.name) {
+                policyWrites[d.name]?.cancel()
+                sessionModes[d.name] = nil
+                energyTrackers[d.name] = nil
+            }
+            if restart {
+                let restartSet = Set(plan.restartRequiredNames)
+                let restartTargets = targets.filter { restartSet.contains($0.name) && $0.ready }
+                if !restartTargets.isEmpty {
+                    run(.restart, on: restartTargets)
+                    return true
+                }
+            }
+            if !plan.pendingBootNames.isEmpty {
+                message = "已按所选字段更新 \(plan.changedCount) 台设备，启动参数将在下次启动或重启后生效"
+            } else {
+                message = "已按所选字段更新 \(plan.changedCount) 台设备的后台策略"
+            }
+            if !sampling, targets.contains(where: { $0.ready && changedNames.contains($0.name) }) {
+                Task { await sample() }
+            }
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
     func save(_ profile: Profile, for devices: [Device], restart: Bool, storage: Int? = nil, closePanel: Bool = true) {
         do {
             if let error = profile.validation { throw Issue(error) }

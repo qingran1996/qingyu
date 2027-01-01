@@ -1,6 +1,6 @@
 import Foundation
 
-public enum Renderer: String, Codable, CaseIterable {
+public enum Renderer: String, Codable, CaseIterable, Sendable {
     case auto, host, swiftshader, lavapipe
     public var label: String {
         switch self {
@@ -12,11 +12,11 @@ public enum Renderer: String, Codable, CaseIterable {
     }
 }
 
-public enum Orientation: String, Codable, CaseIterable {
+public enum Orientation: String, Codable, CaseIterable, Sendable {
     case landscape = "横屏", portrait = "竖屏", automatic = "自动旋转"
 }
 
-public struct Profile: Codable, Equatable {
+public struct Profile: Codable, Equatable, Sendable {
     public var cores = 4
     public var memory = 2048
     public var longEdge = 1600
