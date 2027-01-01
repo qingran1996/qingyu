@@ -3,6 +3,7 @@ import Engine
 
 struct Panel: Identifiable {
     enum Kind: String {
+        case input = "输入控制", media = "截图与录屏", shortcut = "创建快捷方式"
         case performance = "性能监控", center = "多开性能中心", scheduler = "智能资源调度"
         case create = "新建设备", rename = "重命名设备", copy = "复制设备"
         case settings = "设备设置", defaults = "默认设置", batch = "批量管理", game = "游戏配置"
@@ -26,6 +27,12 @@ struct WorkspaceSheet: View {
         case .center: PerformanceCenter(m: m)
         case .scheduler: SchedulerCenter(m: m)
         case .performance: if let d = panel.devices.first { PerformanceView(m: m, device: d) }
+        case .input: if let d = panel.devices.first { PlayerInputPanel(m: m, device: d) }
+        case .media: if let d = panel.devices.first { MediaCapturePanel(m: m, device: d) }
+        case .shortcut:
+            if let d = panel.devices.first {
+                AppShortcutPanel(m: m, device: d, package: panel.package)
+            }
         case .game:
             if let d = panel.devices.first {
                 GameEditor(m: m, device: d, package: panel.package, initial: m.drivers[panel.package] ?? .system)

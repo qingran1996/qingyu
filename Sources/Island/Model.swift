@@ -20,9 +20,17 @@ struct LaunchQueue: Equatable {
 
 @MainActor final class Model: ObservableObject {
     @Published var sdk = Android(root: UserDefaults.standard.url(forKey: "sdk") ?? Android.standard)
-    @Published var devices = [Device]()
+    @Published var devices = [Device]() {
+        didSet {
+            if oldValue != devices {
+                activateInput(for: NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0)
+            }
+        }
+    }
     @Published var selection: String?
     @Published var packages = [String]()
+    @Published var appCatalogItems = [String: InstalledApp]()
+    @Published var pendingShortcutPrompt: ShortcutLaunchRequest?
     @Published var message = "正在检查运行环境…"
     @Published var busy = false
     @Published var starting = [String: Process]()
@@ -42,17 +50,44 @@ struct LaunchQueue: Equatable {
             }
         }
     }
+    let shortcuts = PlayerShortcuts()
+    let inputQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        return queue
+    }()
     var sampling = false
     var ending = false
     var policyWrites = [String: Task<String, Error>]()
     var energyTrackers = [String: EnergyTracker]()
     @Published var policyNotes = [String:String]()
+    @Published var recordings = [String: RecordingSession]()
+    @Published var recordingStopping = Set<String>()
+    @Published var capturingMedia = Set<String>()
     @Published var launchQueue: LaunchQueue?
     @Published var autoEnergyActive = false
     private var launchTask: Task<Void, Never>?
     private var skipCurrentWait = false
+    private var appMetadataTask: Task<Void, Never>?
+    private var appIconImages = [String: NSImage]()
+    var pendingAppLaunches = [String: ShortcutLaunchRequest]()
+    private var queuedInboundShortcut: ShortcutLaunchRequest?
+    private var lastHandledShortcutID: String?
+    private var initialScanDone = false
     func endMonitoring() {
         ending = true
+        appMetadataTask?.cancel()
+        appMetadataTask = nil
+        pendingAppLaunches.removeAll()
+        pendingShortcutPrompt = nil
+        shortcuts.clear()
+        inputQueue.cancelAllOperations()
+        for (name, session) in recordings {
+            sdk.discardRecording(session, on: devices.first { $0.name == name })
+        }
+        recordings.removeAll()
+        recordingStopping.removeAll()
+        capturingMedia.removeAll()
         launchTask?.cancel()
         launchTask = nil
         launchQueue = nil
@@ -90,7 +125,9 @@ struct LaunchQueue: Equatable {
         engine.players = library.players
         return engine
     }
-    private var launchedProfiles = [String: Profile]()
+    var launches = [String: MonitoredLaunch]()
+    @Published var launchNotices = [String: LaunchNotice]()
+    var launchedProfiles = [String: Profile]()
     private var solidified = Set<String>()
     private var revision = 0
     private var scanning = false
@@ -116,6 +153,7 @@ struct LaunchQueue: Equatable {
             if found.contains(where: { library.players[$0.name] == nil }) {
                 library.assignPlayerNumbers(found.map(\.name))
             }
+            checkLaunches(found)
             devices = found
             let validMiniWindows = miniWindows.filter { name, mini in
                 guard let device = found.first(where: { $0.name == name }) else { return false }
@@ -129,9 +167,20 @@ struct LaunchQueue: Equatable {
             windows = windows.filter { history[$0.key] != nil }
             energyTrackers = energyTrackers.filter { history[$0.key] != nil }
             policyNotes = policyNotes.filter { history[$0.key] != nil }
+            for (name, session) in recordings where !recordingStopping.contains(name) {
+                if let live = found.first(where: { $0.name == name && $0.ready && !$0.conflict }) {
+                    if !session.isRunning {
+                        stopDeviceRecording(on: live)
+                    }
+                } else if !found.contains(where: { $0.name == name && $0.serial != nil }) {
+                    sdk.discardRecording(session, on: nil)
+                    recordings[name] = nil
+                    message = "\(name) 已关闭，录屏会话已结束"
+                }
+            }
             if current == nil { selection = found.first?.name }
-            for (name, task) in starting {
-                if let d = found.first(where: { $0.name == name && $0.ready }) {
+            for name in starting.keys {
+                if let d = found.first(where: { $0.name == name && $0.ready && !$0.conflict }) {
                     let active = launchedProfiles.removeValue(forKey: name) ?? self.profile(d)
                     var newlyDisabled = 0
                     do {
@@ -151,31 +200,56 @@ struct LaunchQueue: Equatable {
                     }
                     if active.slim, newlyDisabled >= 5, solidified.insert(name).inserted {
                         scheduleSolidify(d, profile: active, disabledCount: newlyDisabled)
-                    } else if newlyDisabled > 0 {
-                        message = "已精简 \(newlyDisabled) 个冗余后台组件"
+                    } else {
+                        if newlyDisabled > 0 {
+                            message = "已精简 \(newlyDisabled) 个冗余后台组件"
+                        }
                     }
-                } else if !task.isRunning {
-                    launchedProfiles[name] = nil
-                    starting[name] = nil
-                    if task.terminationStatus != 0 { error = "\(name) 启动失败，请查看 ~/Library/Logs/Island 中的日志。" }
                 }
             }
             if manual || message.hasPrefix("正在检查") || message.hasPrefix("缺少") {
                 message = "共 \(devices.count) 台设备，\(ready.count) 台可用"
             }
+            // First-boot slimming can schedule a second boot during this scan.
+            // Never consume a queued shortcut against the pre-restart device.
+            if !busy, stamp == revision {
+                for live in found where live.ready && !live.conflict && starting[live.name] == nil {
+                    fulfillPendingAppLaunchIfNeeded(on: live)
+                }
+            }
+            let finishedFirstScan = !initialScanDone
+            initialScanDone = true
             if old != current || manual { await loadApps() }
+            if finishedFirstScan, let deferred = queuedInboundShortcut {
+                queuedInboundShortcut = nil
+                await processShortcutRequest(deferred)
+            }
         } catch {
-            if sdk.root == engine.root { message = error.localizedDescription; devices = [] }
+            initialScanDone = true
+            if sdk.root == engine.root, !busy, stamp == revision {
+                checkLaunches(nil)
+                message = error.localizedDescription
+                devices = []
+            }
         }
     }
 
     func loadApps() async {
+        appMetadataTask?.cancel()
         let engine = sdk
-        guard let d = current, d.ready else { packages = []; drivers = [:]; return }
+        guard let d = current, d.ready else { packages = []; appCatalogItems = [:]; drivers = [:]; return }
         do {
             let list = try await Task.detached { try engine.packages(on: d) }.value
             guard current == d else { return }
             packages = list
+            appCatalogItems = AppCatalog.standard.cachedApps(deviceName: d.name, packages: list)
+            appMetadataTask = Task { [weak self] in
+                guard let fetched = try? await Task.detached(priority: .utility, operation: {
+                    try engine.installedApps(for: list, on: d, catalog: .standard)
+                }).value else { return }
+                guard !Task.isCancelled, let self, self.current == d else { return }
+                self.appCatalogItems.merge(fetched) { _, latest in latest }
+            }
             do {
                 let (preferences, changed) = try await Task.detached {
                     var prefs = try engine.gameDrivers(on: d)
@@ -224,7 +298,7 @@ struct LaunchQueue: Equatable {
     }
 
     func isQueued(_ d: Device) -> Bool { launchQueue?.pending.contains(d.name) == true }
-    func isOff(_ d: Device) -> Bool { d.serial == nil && starting[d.name] == nil && !isQueued(d) }
+    func isOff(_ d: Device) -> Bool { d.serial == nil && launches[d.name] == nil && !isQueued(d) }
     func queueStatus(_ d: Device) -> String? {
         guard let q = launchQueue, q.pending.contains(d.name) else { return nil }
         guard q.pending.first == d.name else { return "排队启动" }
@@ -410,7 +484,7 @@ struct LaunchQueue: Equatable {
 
     func enqueueStart(_ targets: [Device], cold: Bool = false, staggerOverride: Int? = nil,
                       bypassFirstGuard: Bool = false) {
-        let candidates = targets.filter { !$0.conflict && $0.serial == nil && starting[$0.name] == nil }
+        let candidates = targets.filter { !$0.conflict && $0.serial == nil && launches[$0.name] == nil }
         let names = candidates.map(\.name)
         guard !names.isEmpty else { return }
         if panel?.kind == .batch { panel = nil }
@@ -531,7 +605,7 @@ struct LaunchQueue: Equatable {
 
                 guard var activeQ = self.launchQueue, activeQ.pending.first == nextName else { continue }
                 guard let d = self.devices.first(where: { $0.name == nextName }),
-                      !d.conflict, d.serial == nil, self.starting[d.name] == nil else {
+                      !d.conflict, d.serial == nil, self.launches[d.name] == nil else {
                     activeQ.pending.removeFirst()
                     self.launchQueue = activeQ
                     continue
@@ -548,9 +622,8 @@ struct LaunchQueue: Equatable {
                     let p = try await Task.detached {
                         try engine.boot(d, cold: fresh, profile: profile)
                     }.value
+                    self.track(p, on: d, profile: profile)
                     if Task.isCancelled { return }
-                    self.starting[d.name] = p
-                    self.launchedProfiles[d.name] = profile
                     if var afterQ = self.launchQueue {
                         afterQ.pending.removeAll { $0 == nextName }
                         afterQ.launched.append(nextName)
@@ -593,8 +666,7 @@ struct LaunchQueue: Equatable {
                     _ = try engine.adjustBackground(d)
                     return try engine.solidifyAndRestart(d, profile: profile)
                 }.value
-                starting[d.name] = p
-                launchedProfiles[d.name] = profile
+                track(p, on: d, profile: profile)
                 message = "已完成系统精简，正在轻量化重新启动 · \(d.name)"
             } catch {
                 self.error = error.localizedDescription
@@ -625,7 +697,15 @@ struct LaunchQueue: Equatable {
                 message = "正在" + op.rawValue + " · \(d.name)  (\(i+1)/\(targets.count))"
                 let profile = self.profile(d)
                 let fresh = cold || library.pending.contains(d.name)
-                if op != .start { await saveWindowBeforeStop(d) }
+                if op != .start {
+                    if let activeRec = recordings.removeValue(forKey: d.name) {
+                        let customDir = library.mediaDirectory
+                        _ = try? await Task.detached {
+                            try engine.stopRecording(activeRec, on: d, customDirectory: customDir)
+                        }.value
+                    }
+                    await saveWindowBeforeStop(d)
+                }
                 do {
                     let p: Process? = try await Task.detached {
                         if op != .start { _ = try engine.adjustBackground(d) }
@@ -636,8 +716,11 @@ struct LaunchQueue: Equatable {
                         }
                     }.value
                     if let p {
-                        starting[d.name] = p
-                        launchedProfiles[d.name] = profile
+                        track(p, on: d, profile: profile)
+                    } else {
+                        launches[d.name]?.stopRequested = true
+                        pendingAppLaunches[d.name] = nil
+                        launchNotices[d.name] = nil
                     }
                 } catch { failures.append(d.name + " · " + error.localizedDescription) }
             }
@@ -779,8 +862,7 @@ struct LaunchQueue: Equatable {
                 let p = try await Task.detached {
                     try engine.boot(d, cold: fresh, profile: profile, snapshot: name)
                 }.value
-                starting[d.name] = p
-                launchedProfiles[d.name] = profile
+                track(p, on: d, profile: profile)
                 message = "已请求从快照「\(name)」启动 \(d.name)"
             } catch {
                 self.error = error.localizedDescription
@@ -880,6 +962,122 @@ struct LaunchQueue: Equatable {
         })
     }
 
+    var effectiveMediaDirectoryURL: URL {
+        if let clean = try? MediaCapture.validateCustomPath(library.mediaDirectory) {
+            return URL(fileURLWithPath: clean, isDirectory: true)
+        }
+        return MediaCapture.defaultDirectory
+    }
+
+    func chooseMediaDirectory() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.directoryURL = effectiveMediaDirectoryURL
+        guard panel.runModal() == .OK, let chosen = panel.url else { return }
+        do {
+            let verified = try MediaCapture.prepareDirectory(customPath: chosen.path)
+            library.mediaDirectory = verified.path
+            message = "已设置截图与录屏目录：" + verified.path
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func resetMediaDirectory() {
+        library.mediaDirectory = nil
+        message = "已恢复默认保存目录：" + MediaCapture.defaultDirectory.path
+    }
+
+    func openMediaDirectory() {
+        do {
+            let dir = try MediaCapture.prepareDirectory(customPath: library.mediaDirectory)
+            NSWorkspace.shared.open(dir)
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func captureScreenshot(on d: Device, copyToClipboard: Bool = false,
+                           onSaved: ((CapturedMedia) -> Void)? = nil) {
+        guard d.ready, !d.conflict, !capturingMedia.contains(d.name) else { return }
+        capturingMedia.insert(d.name)
+        let engine = sdk
+        let customDir = library.mediaDirectory
+        let label = playerLabel(d)
+        message = "正在截取 \(label) 画面…"
+        Task {
+            defer { capturingMedia.remove(d.name) }
+            do {
+                let saved = try await Task.detached {
+                    try engine.saveScreenshot(on: d, customDirectory: customDir)
+                }.value
+                if copyToClipboard, let image = NSImage(contentsOf: saved.url) {
+                    let pb = NSPasteboard.general
+                    pb.clearContents()
+                    pb.writeObjects([image])
+                    message = "已保存并复制 \(label) 截图 · \(saved.url.lastPathComponent)"
+                } else {
+                    message = "已保存 \(label) 截图 · \(saved.url.lastPathComponent)"
+                }
+                onSaved?(saved)
+            } catch {
+                self.error = error.localizedDescription
+                message = "截图未完成"
+            }
+        }
+    }
+
+    func startDeviceRecording(on d: Device, options: RecordingOptions = RecordingOptions()) {
+        guard d.ready, !d.conflict, recordings[d.name] == nil, !capturingMedia.contains(d.name) else { return }
+        capturingMedia.insert(d.name)
+        let engine = sdk
+        let label = playerLabel(d)
+        message = "正在启动 \(label) 录屏…"
+        Task {
+            defer { capturingMedia.remove(d.name) }
+            do {
+                let session = try await Task.detached {
+                    try engine.startRecording(on: d, options: options)
+                }.value
+                recordings[d.name] = session
+                message = "正在录制 \(label)（上限 \(options.timeLimitSeconds) 秒）"
+            } catch {
+                self.error = error.localizedDescription
+                message = "录屏未能开始"
+            }
+        }
+    }
+
+    func stopDeviceRecording(on d: Device, onSaved: ((CapturedMedia) -> Void)? = nil) {
+        guard let session = recordings[d.name], !recordingStopping.contains(d.name) else { return }
+        recordingStopping.insert(d.name)
+        capturingMedia.insert(d.name)
+        let engine = sdk
+        let customDir = library.mediaDirectory
+        let label = playerLabel(d)
+        message = "正在停止并导出 \(label) 录屏…"
+        Task {
+            defer {
+                recordingStopping.remove(d.name)
+                capturingMedia.remove(d.name)
+            }
+            do {
+                let saved = try await Task.detached {
+                    try engine.stopRecording(session, on: d, customDirectory: customDir)
+                }.value
+                recordings[d.name] = nil
+                message = "已导出 \(label) 录屏 · \(saved.url.lastPathComponent)"
+                onSaved?(saved)
+            } catch {
+                recordings[d.name] = nil
+                self.error = error.localizedDescription
+                message = "导出录屏未完成"
+            }
+        }
+    }
+
     func selectSDK() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
@@ -889,6 +1087,12 @@ struct LaunchQueue: Equatable {
         launchTask = nil
         launchQueue = nil
         autoEnergyActive = false
+        for (name, session) in recordings {
+            sdk.discardRecording(session, on: devices.first { $0.name == name })
+        }
+        recordings.removeAll()
+        recordingStopping.removeAll()
+        capturingMedia.removeAll()
         for job in policyWrites.values { job.cancel() }
         sessionModes.removeAll()
         history.removeAll()
@@ -897,8 +1101,207 @@ struct LaunchQueue: Equatable {
         energyTrackers.removeAll()
         sdk = Android(root: url)
         UserDefaults.standard.set(url, forKey: "sdk")
-        devices = []; selection = nil; packages = []
+        devices = []; selection = nil; packages = []; appCatalogItems = [:]
         Task { await refresh(manual: true) }
+    }
+
+    func appTitle(_ package: String) -> String {
+        appCatalogItems[package]?.title ?? package
+    }
+
+    func appSubtitle(_ package: String) -> String {
+        let driver = (drivers[package] ?? .system).label
+        let title = appTitle(package)
+        return title == package ? driver : "\(package) · \(driver)"
+    }
+
+    func appIcon(_ package: String) -> NSImage? {
+        guard let path = appCatalogItems[package]?.iconPath else { return nil }
+        if let hit = appIconImages[path] { return hit }
+        guard let loaded = NSImage(contentsOfFile: path), loaded.isValid else { return nil }
+        appIconImages[path] = loaded
+        return loaded
+    }
+
+    func appIconData(_ package: String) -> Data? {
+        guard let path = appCatalogItems[package]?.iconPath else { return nil }
+        return try? Data(contentsOf: URL(fileURLWithPath: path))
+    }
+
+    var effectiveShortcutDirectoryURL: URL {
+        if let clean = try? AppShortcut.validateCustomDirectory(library.shortcutDirectory) {
+            return URL(fileURLWithPath: clean, isDirectory: true)
+        }
+        return AppShortcut.defaultDirectory
+    }
+
+    func chooseShortcutDirectory() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.directoryURL = effectiveShortcutDirectoryURL
+        guard panel.runModal() == .OK, let chosen = panel.url else { return }
+        do {
+            let verified = try AppShortcut.prepareDirectory(customPath: chosen.path)
+            library.shortcutDirectory = verified.path
+            message = "已设置快捷方式目录：" + verified.path
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func resetShortcutDirectory() {
+        library.shortcutDirectory = nil
+        message = "已恢复快捷方式默认目录：" + AppShortcut.defaultDirectory.path
+    }
+
+    func openShortcutDirectory() {
+        do {
+            let dir = try AppShortcut.prepareDirectory(customPath: library.shortcutDirectory)
+            NSWorkspace.shared.open(dir)
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    @discardableResult
+    func createAppShortcut(package: String, title: String? = nil, on d: Device,
+                           customDirectory: String? = nil, autoBoot: Bool? = nil,
+                           revealInFinder: Bool = false) -> CreatedShortcut? {
+        do {
+            let resolvedTitle = (title?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+                ?? appTitle(package)
+            let resolvedAutoBoot = autoBoot ?? library.shortcutAutoBoot ?? false
+            let req = try ShortcutLaunchRequest(
+                deviceName: d.name,
+                package: package,
+                appTitle: resolvedTitle,
+                autoBoot: resolvedAutoBoot
+            )
+            let created = try AppShortcut.create(
+                request: req,
+                identity: library.players[d.name],
+                iconPNG: appIconData(package),
+                customDirectory: customDirectory ?? library.shortcutDirectory
+            )
+            message = "已生成快捷方式：\(created.bundleURL.lastPathComponent)"
+            if revealInFinder {
+                NSWorkspace.shared.activateFileViewerSelecting([created.bundleURL])
+            }
+            return created
+        } catch {
+            self.error = error.localizedDescription
+            message = "创建快捷方式失败"
+            return nil
+        }
+    }
+
+    private func focusHostMainWindow() {
+        NSApp.activate(ignoringOtherApps: true)
+        if !NSApp.windows.contains(where: { $0.isVisible && $0.canBecomeMain }) {
+            NSApp.windows.first { $0.canBecomeMain }?.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    func handleOpenURL(_ url: URL) {
+        guard url.scheme?.lowercased() == "island" else { return }
+        do {
+            let request = try ShortcutLaunchRequest(url: url)
+            if let nonce = request.nonce, !nonce.isEmpty {
+                guard lastHandledShortcutID != request.id else { return }
+                lastHandledShortcutID = request.id
+            }
+            if !initialScanDone {
+                queuedInboundShortcut = request
+                return
+            }
+            Task { await processShortcutRequest(request) }
+        } catch {
+            focusHostMainWindow()
+            self.error = error.localizedDescription
+        }
+    }
+
+    func processShortcutRequest(_ request: ShortcutLaunchRequest) async {
+        if !devices.contains(where: { $0.name == request.deviceName }) {
+            await refresh()
+        }
+        guard let target = devices.first(where: { $0.name == request.deviceName }) else {
+            focusHostMainWindow()
+            error = "未找到快捷方式指向的实例「\(request.deviceName)」，可能已被重命名或删除。"
+            return
+        }
+        selection = target.name
+        if target.conflict {
+            focusHostMainWindow()
+            error = "实例「\(playerLabel(target))」连接校验冲突，请先关闭对应模拟器窗口再从青屿重新启动。"
+            return
+        }
+        if target.ready, starting[target.name] == nil, !busy {
+            launchShortcutAppNow(request, on: target)
+            return
+        }
+        if launches[target.name] != nil || target.serial != nil || isQueued(target) {
+            pendingAppLaunches[target.name] = request
+            focusHostMainWindow()
+            message = "\(playerLabel(target)) 正在启动，就绪后将自动打开「\(request.appTitle)」"
+            return
+        }
+        if request.autoBoot {
+            pendingAppLaunches[target.name] = request
+            focusHostMainWindow()
+            boot(target)
+            message = "正在启动 \(playerLabel(target))，就绪后将自动打开「\(request.appTitle)」…"
+        } else {
+            focusHostMainWindow()
+            pendingShortcutPrompt = request
+            message = "\(playerLabel(target)) 未启动，请确认是否启动实例并打开「\(request.appTitle)」"
+        }
+    }
+
+    func confirmShortcutBoot(_ request: ShortcutLaunchRequest, cold: Bool = false) {
+        pendingShortcutPrompt = nil
+        guard let target = devices.first(where: { $0.name == request.deviceName }) else {
+            error = "未找到实例「\(request.deviceName)」。"
+            return
+        }
+        selection = target.name
+        if target.ready && !target.conflict && starting[target.name] == nil && !busy {
+            launchShortcutAppNow(request, on: target)
+            return
+        }
+        pendingAppLaunches[target.name] = request
+        boot(target, cold: cold)
+        message = "正在\(cold ? "冷" : "")启动 \(playerLabel(target))，就绪后将自动打开「\(request.appTitle)」…"
+    }
+
+    private func fulfillPendingAppLaunchIfNeeded(on d: Device) {
+        guard d.ready, !d.conflict, let request = pendingAppLaunches.removeValue(forKey: d.name) else {
+            return
+        }
+        launchShortcutAppNow(request, on: d)
+    }
+
+    private func launchShortcutAppNow(_ request: ShortcutLaunchRequest, on d: Device) {
+        let engine = sdk
+        let label = playerLabel(d)
+        message = "正在 \(label) 中打开「\(request.appTitle)」…"
+        Task {
+            do {
+                try await Task.detached {
+                    try engine.perform(.launch(request.package), on: d)
+                }.value
+                if let live = devices.first(where: { $0.name == d.name && $0.ready && !$0.conflict }) {
+                    focusPlayer(live)
+                }
+                message = "已在 \(label) 打开「\(request.appTitle)」"
+            } catch {
+                NSApp.activate(ignoringOtherApps: true)
+                self.error = error.localizedDescription
+                message = "打开「\(request.appTitle)」未完成"
+            }
+        }
     }
 
     func configure() {

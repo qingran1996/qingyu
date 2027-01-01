@@ -5,7 +5,7 @@ public struct Issue: LocalizedError {
     public init(_ text: String) { errorDescription = text }
 }
 
-public struct Device: Identifiable, Equatable {
+public struct Device: Identifiable, Equatable, Sendable {
     public var id: String { name }
     public let name: String
     public var serial: String?
@@ -18,7 +18,7 @@ public struct Device: Identifiable, Equatable {
     }
 }
 
-public struct Android {
+public struct Android: Sendable {
     public let root: URL
     public var players: [String: PlayerIdentity] = [:]
     public var autoAnglePackages: Set<String>

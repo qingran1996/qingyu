@@ -1,6 +1,6 @@
 import Foundation
 
-public struct PlayerIdentity: Codable, Equatable {
+public struct PlayerIdentity: Codable, Equatable, Sendable {
     public let number: Int
     public private(set) var title: String?
 

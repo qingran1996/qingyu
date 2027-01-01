@@ -34,6 +34,8 @@ final class EngineTests: XCTestCase {
           "emu avd name") echo "$name"; echo OK ;;
           "shell getprop ro.boot.qemu.avd_name") if [[ -f "$ANDROID_HOME/conflict" ]]; then echo Other; else echo "$name"; fi ;;
           "shell getprop sys.boot_completed; getprop ro.boot.qemu.avd_name") echo 1; if [[ -f "$ANDROID_HOME/conflict" ]]; then echo Other; else echo "$name"; fi ;;
+          "shell dumpsys window displays") echo "Display: mDisplayId=0"; echo "init=480x800 cur=480x800" ;;
+          "shell input tap 120 400"|"shell input keyevent 19") exit 0 ;;
           "shell pm list packages -3")
             printf 'package:com.z\npackage:com.a\n'
             if [[ -f "$ANDROID_HOME/game" ]]; then echo package:com.example.astcgame; fi ;;
@@ -218,6 +220,19 @@ final class EngineTests: XCTestCase {
         let actions = try String(contentsOf: root.appendingPathComponent("actions"))
         XCTAssertTrue(actions.contains("before.txt"))
         XCTAssertFalse(actions.contains("after.txt"))
+    }
+
+    func testMappedInputChecksWindowAndDeviceBeforeSending() throws {
+        let d = try sdk.devices()[0]
+        let p = try XCTUnwrap(TouchPoint(x: 0.25, y: 0.5, landscape: false))
+        try sdk.sendInput(.key(.up), to: d)
+        try sdk.sendInput(.tap(p), to: d)
+        XCTAssertThrowsError(try sdk.sendInput(.key(.up), to: d, whileActive: { false }))
+        try Data().write(to: root.appendingPathComponent("conflict"))
+        XCTAssertThrowsError(try sdk.sendInput(.tap(p), to: d))
+        let actions = try String(contentsOf: root.appendingPathComponent("actions"))
+        let sent = actions.components(separatedBy: .newlines).filter { $0.contains("shell input") }
+        XCTAssertEqual(sent, ["-s emulator-5554 shell input keyevent 19", "-s emulator-5554 shell input tap 120 400"])
     }
 
     func testDriverPreference() throws {

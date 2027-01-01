@@ -103,12 +103,17 @@ public struct Library: Codable {
     public var groups = [DeviceGroup]()
     public var groupMap = [String: String]()
     public internal(set) var players: [String: PlayerIdentity] = [:]
+    public var keyMaps: [String: [String: InputAction]] = [:]
     public var windowMemory: [String: WindowMemory] = [:]
     public var windowLayout: WindowLayoutMode = .smartGrid
+    public var mediaDirectory: String?
+    public var shortcutDirectory: String?
+    public var shortcutAutoBoot: Bool?
 
     enum CodingKeys: String, CodingKey {
         case profiles, templates, standard, pending, favorites, optimizationVersion
-        case schedule, groups, groupMap, windowLayout, windowMemory, players
+        case schedule, groups, groupMap, windowLayout, windowMemory, players, keyMaps, mediaDirectory
+        case shortcutDirectory, shortcutAutoBoot
     }
 
     public init() {}
@@ -126,10 +131,14 @@ public struct Library: Codable {
         let validIDs = Set(groups.map(\.id))
         groupMap = (try c.decodeIfPresent([String: String].self, forKey: .groupMap) ?? [:])
             .filter { validIDs.contains($0.value) }
+        keyMaps = (try? c.decode([String: [String: InputAction]].self, forKey: .keyMaps)) ?? [:]
         players = (try? c.decode([String: PlayerIdentity].self, forKey: .players)) ?? [:]
         assignPlayerNumbers(Array(players.keys))
         windowMemory = (try? c.decode([String: WindowMemory].self, forKey: .windowMemory)) ?? [:]
         windowLayout = try c.decodeIfPresent(WindowLayoutMode.self, forKey: .windowLayout) ?? .smartGrid
+        mediaDirectory = try c.decodeIfPresent(String.self, forKey: .mediaDirectory)
+        shortcutDirectory = try c.decodeIfPresent(String.self, forKey: .shortcutDirectory)
+        shortcutAutoBoot = try c.decodeIfPresent(Bool.self, forKey: .shortcutAutoBoot)
     }
 
     public mutating func upgradeLegacyDefaults() {
@@ -157,6 +166,7 @@ public struct Library: Codable {
     public mutating func transfer(from source: String, to name: String, rename: Bool) {
         profiles[name] = profiles[source]
         favorites[name] = favorites[source]
+        keyMaps[name] = keyMaps[source]
         groupMap[name] = groupMap[source]
         pending.insert(name)
         players[name] = rename ? players.removeValue(forKey: source) : nil
@@ -165,6 +175,7 @@ public struct Library: Codable {
         if rename {
             profiles[source] = nil
             favorites[source] = nil
+            keyMaps[source] = nil
             groupMap[source] = nil
             pending.remove(source)
         }

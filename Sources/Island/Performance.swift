@@ -52,6 +52,7 @@ extension Model {
     }
 
     func playerActivated(_ pid: pid_t) {
+        activateInput(for: pid)
         guard let d = ready.first(where: { history[$0.name]?.last?.host?.pid == pid }) else { return }
         energyTrackers[d.name] = nil
         windows[d.name] = .foreground

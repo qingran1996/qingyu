@@ -3,6 +3,27 @@ import Engine
 
 @MainActor
 final class IslandDelegate: NSObject, NSApplicationDelegate {
+    weak var model: Model?
+    private var earlyURLs = [URL]()
+
+    func bind(_ target: Model) {
+        model = target
+        guard !earlyURLs.isEmpty else { return }
+        let queued = earlyURLs
+        earlyURLs.removeAll()
+        for url in queued { target.handleOpenURL(url) }
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            if let model {
+                model.handleOpenURL(url)
+            } else {
+                earlyURLs.append(url)
+            }
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Load the packaged artwork directly. Launch Services can still have
         // a generic icon cached for an earlier build at the same path.
@@ -19,8 +40,11 @@ final class IslandDelegate: NSObject, NSApplicationDelegate {
 
     var body: some Scene {
         Window("青屿 · Android", id: "main") {
-            Dashboard(m: model).frame(minWidth: 925, minHeight: 610)
+            Dashboard(m: model)
+                .frame(minWidth: 925, minHeight: 610)
                 .tint(.teal)
+                .onAppear { delegate.bind(model) }
+                .onOpenURL { url in model.handleOpenURL(url) }
         }.defaultSize(width: 1010, height: 675)
         .commands { PlayerCommands(m: model) }
     }
@@ -120,6 +144,9 @@ struct Dashboard: View {
                 if m.launchQueue != nil {
                     LaunchQueueBanner(m: m).padding(.horizontal, 20).padding(.top, 14)
                 }
+                if !m.launchNotices.isEmpty {
+                    LaunchWarningBanner(m: m)
+                }
                 if let d = m.current { device(d) } else { welcome }
                 Divider()
                 HStack {
@@ -149,7 +176,7 @@ struct Dashboard: View {
                 await m.sample()
             }
         }
-        .onChange(of: m.selection) { _, _ in m.packages = []; Task { await m.loadApps() } }
+        .onChange(of: m.selection) { _, _ in m.packages = []; m.appCatalogItems = [:]; Task { await m.loadApps() } }
         .sheet(isPresented: Binding(get: { screen != nil }, set: { if !$0 { screen = nil } })) {
             if let screen {
                 VStack {
@@ -174,6 +201,21 @@ struct Dashboard: View {
         .confirmationDialog("安装到所有已就绪的设备？", isPresented: $bulk, titleVisibility: .visible) {
             Button("选择 APK 并安装") { m.install(m.ready) }
         } message: { Text(m.ready.map(\.name).joined(separator: "、")) }
+        .confirmationDialog(
+            m.pendingShortcutPrompt.map { "实例「\(m.library.players[$0.deviceName]?.label(for: $0.deviceName) ?? $0.deviceName)」尚未启动" } ?? "实例尚未启动",
+            isPresented: Binding(get: { m.pendingShortcutPrompt != nil }, set: { if !$0 { m.pendingShortcutPrompt = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let req = m.pendingShortcutPrompt {
+                Button("启动实例并打开「\(req.appTitle)」") { m.confirmShortcutBoot(req, cold: false) }
+                Button("冷启动并打开「\(req.appTitle)」") { m.confirmShortcutBoot(req, cold: true) }
+                Button("仅定位到该实例", role: .cancel) { m.pendingShortcutPrompt = nil }
+            }
+        } message: {
+            if let req = m.pendingShortcutPrompt {
+                Text("目标实例开机就绪后，青屿会自动拉起「\(req.appTitle)」并切换到模拟器窗口。")
+            }
+        }
     }
 
     @ViewBuilder func sidebarRow(_ d: Device) -> some View {
@@ -185,9 +227,11 @@ struct Dashboard: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(m.library.players[d.name]?.title ?? d.name).lineLimit(1).help(d.name)
                 HStack(spacing: 5) {
-                    Circle().fill(d.ready ? Color.green : m.isQueued(d) ? Color.orange : .secondary.opacity(0.45))
+                    Circle().fill(m.recordings[d.name] != nil ? Color.red : d.ready ? Color.green : m.isQueued(d) ? Color.orange : .secondary.opacity(0.45))
                         .frame(width: 7, height: 7)
-                    Text(status(d)).font(.caption).foregroundStyle(.secondary)
+                    Text(m.recordings[d.name] != nil ? "录屏中 · " + status(d) : status(d))
+                        .font(.caption).foregroundStyle(m.recordings[d.name] != nil ? Color.red : .secondary)
+                        .lineLimit(1)
                 }
             }
             if d.ready && !d.conflict {
@@ -199,6 +243,9 @@ struct Dashboard: View {
         .contextMenu {
             Button("切换到模拟器窗口") { m.focusPlayer(d) }.disabled(!d.ready || d.conflict)
             Button("编辑实例标题…") { titleDevice = d }
+            Button("一键截图") { m.captureScreenshot(on: d) }.disabled(!d.ready || d.conflict || m.capturingMedia.contains(d.name))
+            Button("截图与录屏…") { m.present(.media, [d]) }.disabled(!d.ready || d.conflict)
+            Button("输入控制…") { m.present(.input, [d]) }.disabled(!d.ready || d.conflict)
             Button("设备设置") { m.present(.settings, [d]) }
             Button("存储扩容与快照…") { m.panel = Panel(kind: .settings, devices: [d], initialSection: 3) }
             Menu("所属分组") {
@@ -223,7 +270,9 @@ struct Dashboard: View {
 
     func status(_ d: Device) -> String {
         if d.conflict { return "设备连接冲突" }
+        if m.launches[d.name]?.stopRequested == true { return "正在关机" }
         if d.ready { return d.serial ?? "运行中" }
+        if m.launches[d.name]?.health.reachedReady == true { return "等待重新连接" }
         if let queued = m.queueStatus(d) { return queued }
         return d.serial != nil || m.starting[d.name] != nil ? "启动中" : "已关机"
     }
@@ -248,8 +297,12 @@ struct Dashboard: View {
     func device(_ d: Device) -> some View {
         let profile = m.profile(d)
         let pinned = m.library.favorites[d.name] ?? []
-        let apps = m.packages.sorted { a,b in
-            pinned.contains(a) == pinned.contains(b) ? a < b : pinned.contains(a)
+        let apps = m.packages.sorted { a, b in
+            if pinned.contains(a) != pinned.contains(b) {
+                return pinned.contains(a)
+            }
+            let cmp = m.appTitle(a).localizedStandardCompare(m.appTitle(b))
+            return cmp == .orderedSame ? a < b : (cmp == .orderedAscending)
         }
         return VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 16) {
@@ -277,7 +330,7 @@ struct Dashboard: View {
                     Button("关机", systemImage: "power") { m.run(.stop, on: [d]) }.disabled(!d.ready)
                 } else if m.isQueued(d) {
                     Button("取消排队", systemImage: "xmark.circle") { m.removeQueued(d) }
-                } else if m.starting[d.name] == nil {
+                } else if m.isOff(d) {
                     Button("启动", systemImage: "play.fill") { m.boot(d) }.buttonStyle(.borderedProminent)
                     Button("冷启动") { m.boot(d, cold: true) }
                 } else { ProgressView().controlSize(.small) }
@@ -371,6 +424,20 @@ struct Dashboard: View {
                         .font(.callout).lineLimit(1).foregroundStyle(.teal)
                 }
                 Spacer()
+                Button("输入控制", systemImage: "keyboard") { m.present(.input, [d]) }
+                    .disabled(!d.ready || d.conflict)
+                Button("一键截图", systemImage: "camera") { m.captureScreenshot(on: d) }
+                    .disabled(!d.ready || d.conflict || m.capturingMedia.contains(d.name))
+                    .help("截取当前实例画面并保存到 Mac")
+                if m.recordings[d.name] != nil {
+                    Button(m.recordingStopping.contains(d.name) ? "导出中…" : "停止录屏", systemImage: "stop.circle.fill") {
+                        m.stopDeviceRecording(on: d)
+                    }
+                    .tint(.red)
+                    .disabled(!d.ready || d.conflict || m.recordingStopping.contains(d.name))
+                }
+                Button("截图与录屏", systemImage: "record.circle") { m.present(.media, [d]) }
+                    .disabled(!d.ready || d.conflict)
                 Button("预览屏幕", systemImage: "camera.viewfinder") {
                     let sdk = m.sdk
                     Task {
@@ -389,7 +456,7 @@ struct Dashboard: View {
                     description: Text(d.ready ? "选择本机 APK 文件进行安装。" : "Android 将在独立窗口中运行。"))
             } else {
                 List(apps, id: \.self) { package in
-                    HStack {
+                    HStack(spacing: 10) {
                         Button {
                             if pinned.contains(package) { m.library.favorites[d.name]?.remove(package) }
                             else { m.library.favorites[d.name, default: []].insert(package) }
@@ -397,9 +464,16 @@ struct Dashboard: View {
                             Image(systemName: pinned.contains(package) ? "star.fill" : "star")
                                 .foregroundStyle(pinned.contains(package) ? Color.orange : .secondary)
                         }.buttonStyle(.plain).help("置顶或取消置顶")
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(package).lineLimit(1).help(package)
-                            Text((m.drivers[package] ?? .system).label).font(.caption).foregroundStyle(.secondary)
+                        appIconBadge(package)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(m.appTitle(package))
+                                .font(.body.weight(.medium))
+                                .lineLimit(1)
+                                .help("\(m.appTitle(package)) (\(package))")
+                            Text(m.appSubtitle(package))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
                         }
                         Spacer()
                         if m.ready.count > 1 {
@@ -415,12 +489,14 @@ struct Dashboard: View {
                             }.fixedSize().help("只安装 APK，不覆盖已有应用，不复制账号、存档或游戏资源。")
                             Button("全部打开") {
                                 let targets = m.ready
-                                m.execute("正在多开…", success: "已请求在 \(targets.count) 台设备上打开 \(package)", work: {
+                                m.execute("正在多开…", success: "已请求在 \(targets.count) 台设备上打开 \(m.appTitle(package))", work: {
                                     try $0.perform(.launch(package), across: targets)
                                     return nil
                                 })
                             }.help("在所有就绪设备上打开此应用")
                         }
+                        Button("快捷方式") { m.panel = Panel(kind: .shortcut, devices: [d], package: package) }
+                            .help("在桌面或指定目录创建此实例应用的独立快捷启动包")
                         Button("游戏配置") { m.panel = Panel(kind: .game, devices: [d], package: package) }
                         Button("诊断") {
                             m.execute("正在采集图形及存储信息…", success: "诊断报告已保存到 ~/Library/Logs/Island") {
@@ -429,8 +505,33 @@ struct Dashboard: View {
                                 return nil
                             }
                         }.help("分析图形与闪退日志，前台应用会采样画面检测黑屏。仅保存并打开文字报告。")
-                        Button("打开") { m.action(.launch(package), d, "已请求打开 \(package)") }
-                    }.padding(.vertical, 6)
+                        Button("打开") { m.action(.launch(package), d, "已请求打开 \(m.appTitle(package))") }
+                    }
+                    .padding(.vertical, 6)
+                    .contextMenu {
+                        Button("打开应用") { m.action(.launch(package), d, "已请求打开 \(m.appTitle(package))") }
+                        Button("创建桌面快捷方式") {
+                            m.createAppShortcut(package: package, on: d,
+                                                customDirectory: AppShortcut.defaultDirectory.path,
+                                                revealInFinder: false)
+                        }
+                        Button("自定义快捷方式…") { m.panel = Panel(kind: .shortcut, devices: [d], package: package) }
+                        Divider()
+                        Button("游戏配置…") { m.panel = Panel(kind: .game, devices: [d], package: package) }
+                        Button("导出图形诊断报告") {
+                            m.execute("正在采集图形及存储信息…", success: "诊断报告已保存到 ~/Library/Logs/Island") {
+                                let report = try $0.diagnose(package, on: d)
+                                DispatchQueue.main.async { NSWorkspace.shared.open(report) }
+                                return nil
+                            }
+                        }
+                        Divider()
+                        Button("复制包名") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(package, forType: .string)
+                            m.message = "已复制包名：" + package
+                        }
+                    }
                 }.listStyle(.inset)
             }
         }.padding(26).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -451,6 +552,32 @@ struct Dashboard: View {
                 return false
             }
         } isTargeted: { targetingFiles = $0 }
+    }
+
+    @ViewBuilder func appIconBadge(_ package: String) -> some View {
+        if let icon = m.appIcon(package) {
+            Image(nsImage: icon)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFill()
+                .frame(width: 34, height: 34)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                )
+        } else {
+            let initial = String(m.appTitle(package).trimmingCharacters(in: .whitespacesAndNewlines).prefix(1)).uppercased()
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(.linearGradient(colors: [.teal.opacity(0.85), .cyan.opacity(0.65)],
+                                      startPoint: .topLeading, endPoint: .bottomTrailing))
+                .frame(width: 34, height: 34)
+                .overlay(
+                    Text(initial.isEmpty ? "A" : initial)
+                        .font(.system(size: 16, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                )
+        }
     }
 
     func metric(_ title: String, _ value: String, _ icon: String) -> some View {
