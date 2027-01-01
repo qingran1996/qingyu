@@ -1,8 +1,8 @@
 import Foundation
 
-struct AVDStore {
+struct AVDStore: Sendable {
     let base: URL
-    private let fm = FileManager.default
+    private var fm: FileManager { .default }
 
     static var standard: AVDStore {
         let env = ProcessInfo.processInfo.environment

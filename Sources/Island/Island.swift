@@ -140,6 +140,7 @@ struct Dashboard: View {
                     }
                     Divider()
                     Button("默认设置与模板", systemImage: "slider.horizontal.3") { m.present(.defaults) }
+                    Button("导入设备备份…", systemImage: "archivebox") { m.present(.deviceRestore) }.disabled(m.busy)
                     Button("配置导入与导出", systemImage: "arrow.up.arrow.down.square") { m.present(.configTransfer) }
                     Button("运行日志与诊断", systemImage: "doc.text.magnifyingglass") { showingLogs = true }
                     Button("运行环境", systemImage: "gearshape") { m.setup = true }

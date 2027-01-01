@@ -200,6 +200,22 @@ final class DeviceBackupTests: XCTestCase {
         // Standalone re-verification succeeds
         let rechecked = try engine.verifyDeviceBackup(at: archiveURL)
         XCTAssertEqual(rechecked.manifest, mf)
+
+        for path in ["emulator/emulator", "platform-tools/adb", "emulator/qemu-img"] {
+            let url = sdkRoot.appendingPathComponent(path)
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fm.createSymbolicLink(atPath: url.path, withDestinationPath: "/usr/bin/true")
+        }
+        let preview = try engine.previewRestore(at: archiveURL, store: store)
+        let staged = try engine.stageRestore(preview, as: "Imported")
+        try staged.publish(into: &lib)
+        let imported = try store.directory("Imported")
+        for path in ["userdata-qemu.img", "encryptionkey.img", "snapshots/boss_stage/ram.bin", "snapshots/default_boot/ram.bin"] {
+            let hash = try ChunkedSHA256.hash(fileAt: imported.appendingPathComponent(path))
+            XCTAssertEqual(hash.sha256, mf.files.first { $0.relativePath == path }?.sha256)
+        }
+        XCTAssertEqual(lib.profiles["Imported"], mf.profile)
+        XCTAssertEqual(lib.groups.count, 1)
     }
 
     func testPreflightRejectsOnlineLockedSymlinkExternalPathAndSelfNestedDestination() throws {

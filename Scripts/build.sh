@@ -29,7 +29,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleIdentifier</key><string>local.island.Android</string>
 <key>CFBundleExecutable</key><string>Island</string>
 <key>CFBundleIconFile</key><string>Island.icns</string>
-<key>CFBundleVersion</key><string>25</string>
+<key>CFBundleVersion</key><string>33</string>
 <key>CFBundleShortVersionString</key><string>0.5.0</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
@@ -47,7 +47,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 PLIST
 if [[ "${1:-}" == "--preview" ]]; then
     plutil -replace CFBundleName -string "青屿-开发版" "$app/Contents/Info.plist"
-    plutil -replace CFBundleVersion -string 32 "$app/Contents/Info.plist"
+    plutil -replace CFBundleVersion -string 34 "$app/Contents/Info.plist"
 fi
 plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign - "$app"

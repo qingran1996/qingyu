@@ -586,7 +586,7 @@ extension Android {
         // Since base userdata-qemu.img is moved O(1) into backup on the same volume and flattened raw is newly written,
         // host disk needs room for the flattened active userdata bytes + encryptionkey copy + 512 MiB safety buffer.
         let requiredBackupBytes = userdataBytes + encAlloc + 536_870_912
-        let hostFree = Self.hostFreeSpace(near: store.base)
+        let hostFree = Self.hostFreeSpace(near: dir)
         let backup = readExpansionBackup(for: device.name, store: store)
 
         return StorageReport(

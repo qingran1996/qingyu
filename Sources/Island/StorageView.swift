@@ -14,6 +14,9 @@ struct DeviceStorageSection: View {
     @State private var snapshotName = ""
     @State private var clearQuickboot = false
 
+    @State private var migrationParent: URL?
+    @State private var migrationResult: String?
+    @State private var migrating = false
     @State private var confirmExpand = false
     @State private var confirmRollback = false
     @State private var confirmDeleteBackup = false
@@ -29,6 +32,7 @@ struct DeviceStorageSection: View {
                 if report.isBlank {
                     firstBootSection(report)
                 } else {
+                    migrationSection(report)
                     inPlaceExpansionSection(report)
                 }
                 if let backup = report.backup {
@@ -299,6 +303,54 @@ struct DeviceStorageSection: View {
                     }.disabled(m.busy || !report.isOffline)
                 }
             }
+        }
+    }
+
+    private func migrationSection(_ report: StorageReport) -> some View {
+        Section("设备存储位置") {
+            if let current = try? m.sdk.storageLocation(for: device) {
+                Text(current.path).font(.caption).textSelection(.enabled)
+            }
+            Text("选择目标父目录。复制校验并只读冷启动成功后才切换路径，原目录保留。外接磁盘需要在启动前接入。")
+                .font(.caption).foregroundStyle(.secondary)
+            if migrating {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text(m.message).font(.caption).lineLimit(2)
+                }
+            } else {
+                Button("迁移存储目录…") {
+                    let picker = NSOpenPanel()
+                    picker.canChooseFiles = false
+                    picker.canChooseDirectories = true
+                    picker.canCreateDirectories = true
+                    picker.prompt = "选择目标目录"
+                    if picker.runModal() == .OK { migrationParent = picker.url }
+                }.disabled(m.busy || !report.isOffline || !m.isOff(device))
+            }
+            if let migrationResult {
+                Text(migrationResult).font(.caption).textSelection(.enabled)
+            }
+        }
+        .alert("迁移 \(device.name) 的存储目录？", isPresented: Binding(
+            get: { migrationParent != nil }, set: { if !$0 { migrationParent = nil } }
+        ), presenting: migrationParent) { parent in
+            Button("取消", role: .cancel) {}
+            Button("复制并验证") {
+                migrating = true
+                migrationResult = nil
+                m.migrateStorage(device, to: parent) { result in
+                    migrating = false
+                    switch result {
+                    case .success(let old):
+                        migrationResult = "已切换到新目录。请确认应用数据后再处理旧目录：\(old.path)"
+                    case .failure(let error):
+                        migrationResult = "迁移失败，原路径未切换。\(error.localizedDescription)"
+                    }
+                }
+            }
+        } message: { parent in
+            Text("新位置：\(parent.appendingPathComponent(device.name + ".avd").path)\n验证期间请勿启动此设备或断开磁盘。")
         }
     }
 

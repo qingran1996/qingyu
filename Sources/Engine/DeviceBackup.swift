@@ -287,7 +287,8 @@ public struct DeviceBackupManifest: Codable, Equatable, Sendable {
             if entry.relativePath == "config.ini" {
                 hasConfigIni = true
             }
-            logicalSum &+= entry.logicalBytes
+            guard entry.logicalBytes <= UInt64.max - logicalSum else { throw Issue("归档容量溢出。") }
+            logicalSum += entry.logicalBytes
         }
         guard hasConfigIni else {
             throw Issue("备份清单缺少核心 config.ini 文件。")
@@ -416,8 +417,8 @@ private struct ScannedAVDFile {
 }
 
 extension Android {
-    private static let allowedRootDataDirectories: Set<String> = ["snapshots", "data", "modem_simulator", "sdcard"]
-    private static let allowedRootConfigFiles: Set<String> = [
+    static let allowedRootDataDirectories: Set<String> = ["snapshots", "data", "modem_simulator", "sdcard"]
+    static let allowedRootConfigFiles: Set<String> = [
         "config.ini", "config.ini.island-original", "hardware-qemu.ini", "qemu-version.txt"
     ]
 
@@ -796,7 +797,7 @@ extension Android {
         }
 
         let tarURL = URL(fileURLWithPath: "/usr/bin/tar")
-        let verboseListing = try Self.runBinary(tarURL, ["-tvf", archiveURL.path], timeout: 60)
+        let verboseListing = try Self.runBinary(tarURL, ["-tvf", archiveURL.path], timeout: 1800)
         for rawLine in verboseListing.split(whereSeparator: \.isNewline) {
             let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
             guard let modeFirst = trimmed.first else { continue }
@@ -805,7 +806,7 @@ extension Android {
             }
         }
 
-        let nameListing = try Self.runBinary(tarURL, ["-tf", archiveURL.path], timeout: 60)
+        let nameListing = try Self.runBinary(tarURL, ["-tf", archiveURL.path], timeout: 1800)
         var regularMembers = Set<String>()
         var sawManifest = false
         for rawPath in nameListing.split(whereSeparator: \.isNewline) {
@@ -820,6 +821,7 @@ extension Android {
                 continue
             }
             if path == DeviceBackupManifest.manifestFileName {
+                guard !sawManifest else { throw Issue("归档包包含重复清单。") }
                 sawManifest = true
                 continue
             }
@@ -837,7 +839,7 @@ extension Android {
         let manifestJSON = try Self.runBinary(
             tarURL,
             ["-xOf", archiveURL.path, DeviceBackupManifest.manifestFileName],
-            timeout: 30
+            timeout: 1800
         )
         let manifest = try DeviceBackupManifest.decode(from: Data(manifestJSON.utf8))
         let expectedPaths = Set(manifest.files.map(\.relativePath))
@@ -864,6 +866,27 @@ extension Android {
         try fm.createDirectory(at: extractDir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: extractDir) }
 
+        try extractVerifiedBackup(archiveURL, manifest: manifest, into: extractDir, progress: progress)
+
+        let imageInstalled: Bool = {
+            if let id = manifest.imageDependency.systemImageID {
+                return hasSystemImage(id)
+            }
+            return hasImage
+        }()
+
+        return DeviceBackupVerificationReport(
+            archiveURL: archiveURL,
+            archiveBytes: archiveBytes,
+            manifest: manifest,
+            verifiedFilesCount: manifest.files.count,
+            localImageInstalled: imageInstalled
+        )
+    }
+
+    func extractVerifiedBackup(_ archiveURL: URL, manifest: DeviceBackupManifest, into extractDir: URL,
+                               progress: ((String) -> Void)?) throws {
+        let fm = FileManager.default
         progress?("正在解包核验全部归档文件…")
         var tarEnv = ProcessInfo.processInfo.environment
         tarEnv["COPYFILE_DISABLE"] = "1"
@@ -890,20 +913,5 @@ extension Android {
                 throw Issue("校验失败：文件「\(entry.relativePath)」SHA-256 摘要不匹配，归档文件可能已损坏。")
             }
         }
-
-        let imageInstalled: Bool = {
-            if let id = manifest.imageDependency.systemImageID {
-                return hasSystemImage(id)
-            }
-            return hasImage
-        }()
-
-        return DeviceBackupVerificationReport(
-            archiveURL: archiveURL,
-            archiveBytes: archiveBytes,
-            manifest: manifest,
-            verifiedFilesCount: manifest.files.count,
-            localImageInstalled: imageInstalled
-        )
     }
 }

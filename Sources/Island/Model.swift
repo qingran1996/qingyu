@@ -1555,3 +1555,65 @@ struct LaunchQueue: Equatable {
         } catch { self.error = error.localizedDescription }
     }
 }
+
+extension Model {
+    func restoreDevice(_ preview: RestorePreview, as name: String) async throws {
+        guard !busy else { throw Issue("请等待当前操作完成。") }
+        try preview.checkName(name, library: library)
+        busy = true
+        revision += 1
+        let stamp = revision
+        let engine = sdk
+        defer { busy = false }
+        do {
+            let staged = try await Task.detached { [weak self] in
+                try engine.stageRestore(preview, as: name) { step in
+                    Task { @MainActor in
+                        guard let self, self.busy, self.revision == stamp else { return }
+                        self.message = step
+                    }
+                }
+            }.value
+            guard engine.root == sdk.root else { throw Issue("SDK 已变化，请重新导入。") }
+            var updated = library
+            try staged.publish(into: &updated)
+            library = updated
+            selection = name
+            message = "已导入设备 · " + name
+        } catch {
+            message = "导入未完成"
+            throw error
+        }
+    }
+}
+
+extension Model {
+    func migrateStorage(_ device: Device, to parent: URL, completion: @escaping (Result<URL, Error>) -> Void) {
+        guard !busy, isOff(device) else { completion(.failure(Issue("请先关闭设备并等待当前操作完成。"))); return }
+        busy = true
+        revision += 1
+        let stamp = revision
+        let engine = sdk
+        message = "正在准备迁移 " + device.name
+        Task { [self] in
+            do {
+                let previous = try await Task.detached { [weak self] in
+                    try engine.migrateStorage(for: device, to: parent) { step in
+                        Task { @MainActor in
+                            guard let self, self.busy, self.revision == stamp else { return }
+                            self.message = step
+                        }
+                    }
+                }.value
+                busy = false
+                message = "已迁移 \(device.name)，原目录仍保留在 \(previous.path)"
+                completion(.success(previous))
+            } catch {
+                busy = false
+                message = "存储迁移未完成 · " + error.localizedDescription
+                completion(.failure(error))
+            }
+            await refresh()
+        }
+    }
+}
