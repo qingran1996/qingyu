@@ -76,6 +76,20 @@ struct PerformanceCenter: View {
         .task { await m.sample() }
     }
 
+    private var memorySummary: some View {
+        let readings = displayed.map { m.history[$0.name]?.last }
+        let overview = MemoryOverview(readings.map { ($0?.host, $0?.guest) })
+        let lowest = overview.lowestAvailableMiB.map { "\($0) MiB" } ?? "—"
+        return HStack(spacing: 16) {
+            Label("管理器 " + metricValue(machine?.processMiB, " MiB", digits: 0), systemImage: "memorychip")
+            Text("所选 \(overview.count) 台账面合计 " + metricValue(overview.footprintGiB, " GiB", digits: 2))
+            Text("Android 最低可用 " + lowest + "（\(overview.sampledGuests)/\(overview.count) 台有读数）")
+                .foregroundStyle((overview.lowestAvailableMiB ?? .max) < 256 ? Color.orange : Color.secondary)
+        }
+        .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+        .help("按当前筛选统计。实例账面内存可能包含共享资源，不能与 RSS、Android 内存相加。缺少进程读数时不显示合计。")
+    }
+
     private var overview: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
@@ -127,6 +141,7 @@ struct PerformanceCenter: View {
                 Spacer()
                 Toggle("仅看异常 (\(flagged.count))", isOn: $onlyIssues).toggleStyle(.checkbox)
             }
+            memorySummary
             if displayed.isEmpty {
                 ContentUnavailableView(onlyIssues ? "当前没有异常实例" : "暂无在线实例",
                     systemImage: onlyIssues ? "checkmark.circle" : "rectangle.on.rectangle",
@@ -188,7 +203,7 @@ struct PerformanceCenter: View {
         }
         .chartYAxisLabel(metric.unit)
         .chartLegend(.hidden)
-        .frame(height: 133)
+        .frame(height: 108)
         .overlay {
             if !displayed.contains(where: { d in (m.history[d.name] ?? []).contains { $0.value(metric) != nil } }) {
                 Text("等待有效的\(metric.rawValue)采样").foregroundStyle(.secondary)
@@ -248,6 +263,9 @@ struct PerformanceCenter: View {
                     Label(warning,systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 }
                 let origin = (note == nil ? resolved.source.map { " · " + $0 } : nil) ?? ""
+                if let free = sample?.guest?.availableMiB {
+                    Text("Android 可用 \(free) MiB")
+                }
                 Text("策略 " + setting + (profile?.muteInBackground == true ? " · 后台静音" : "") + origin)
                 if let note { Text(note).lineLimit(1).truncationMode(.middle).help(note) }
             }.font(.caption).foregroundStyle(.secondary).padding(.leading,17)

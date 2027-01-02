@@ -91,7 +91,10 @@ public struct Profile: Codable, Equatable, Sendable {
         return vsync + base + features + qemuTail
     }
 
-    public static let presets: [(String, Int, Int)] = [("多开",2,1792), ("推荐",4,2048), ("畅玩",4,2560), ("高配",6,4096)]
+    public static let presets: [(String, Int, Int)] = [
+        ("多开", 2, 1792), ("省内存", 4, 1792), ("推荐", 4, 2048),
+        ("畅玩", 4, 2560), ("高配", 6, 4096)
+    ]
 }
 
 public struct Library: Codable {

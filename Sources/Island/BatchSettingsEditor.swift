@@ -119,6 +119,7 @@ struct BatchSettingsEditor: View {
                                 VStack(spacing: 3) {
                                     Text(title).font(.callout.weight(.medium))
                                     Text("\(cpu)核·\(ramLabel)").font(.caption2).foregroundStyle(.secondary)
+                                        .lineLimit(1).minimumScaleFactor(0.8)
                                 }
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 6)

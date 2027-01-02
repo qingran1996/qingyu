@@ -167,6 +167,10 @@ struct SettingsEditor: View {
         Section {
             Stepper("CPU 核心数      \(draft.cores) 核", value: $draft.cores, in: 1...8)
             Stepper("运行内存          \(draft.memory) MB", value: $draft.memory, in: 1536...8192, step: 256)
+            if draft.cores == 4 && draft.memory == 1792 {
+                Text("适合轻负载多开。若 Android 可用内存持续低于 256 MiB，或游戏频繁重载，请改用推荐档或更高内存。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Toggle("轻量游戏优化（裁剪外设与 Google 后台）", isOn: $draft.slim)
         } footer: {
             Text("轻量优化会自动关闭摄像头、基带、传感器等冗余模拟线程，并停用非必要的后台服务（保留 WebView、输入法与 ANGLE），大幅降低 macOS 内存与线程占用。")

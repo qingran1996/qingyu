@@ -30,6 +30,7 @@ public struct SystemReading: Identifiable {
     public let id: Date
     public let cpu, gpu, swapMiB: Double?
     public let pressure: HostPressure?
+    public let processMiB: Double?
     private let ticks: CPUTicks?
 
     public init(previous: Self?) {
@@ -39,6 +40,7 @@ public struct SystemReading: Identifiable {
         gpu = HostSample.gpuUsage()
         pressure = HostPressure.current
         swapMiB = Self.swapUsed()
+        processMiB = Android.hostSample(pid: getpid()).map { $0.memory * 1024 }
     }
 
     public init(id: Date = Date(), cpu: Double?, gpu: Double?, swapMiB: Double? = nil, pressure: HostPressure? = nil) {
@@ -48,6 +50,7 @@ public struct SystemReading: Identifiable {
         self.swapMiB = swapMiB
         self.pressure = pressure
         self.ticks = nil
+        self.processMiB = nil
     }
 
     static func swapUsed() -> Double? {
