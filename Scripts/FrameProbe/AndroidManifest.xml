@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.island.frameprobe">
+    <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35" />
+    <application android:appCategory="game" android:label="Frame Probe" android:hardwareAccelerated="true"
+                 android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
+        <activity android:name=".Probe" android:exported="true" />
+    </application>
+</manifest>

@@ -10,7 +10,10 @@ struct PendingRestore: Codable {
 }
 
 extension Android {
-    private static let policyLock = NSLock()
+    // Serialize changes to one restore record, but never hold the registry
+    // lock while waiting for ADB on a different emulator.
+    private static let policyLock = NSCondition()
+    private static var activePolicies = Set<String>()
     // Access only while holding policyLock. Never suppress a pending restore.
     private struct Rejection {
         let app: String
@@ -26,13 +29,24 @@ extension Android {
         UserDefaults.standard.data(forKey: restoreKey(d)) != nil
     }
 
-    static func canLimit(_ modes: String, configs: String, package: String? = nil) -> Bool {
-        guard modes.contains("current mode: standard,"), modes.contains("custom") else { return false }
+    // Android 15 retains a custom slot even after --fps 0 and mode standard.
+    // Accept only the exact FPS-only slot. Unknown fields may represent user settings.
+    private static func fpsOnlyConfig(_ package: String, rate: Int) -> String {
+        "[Name:\(package) Modes: {4=[Game Mode:4,Scaling:-1.0,Use Angle:false,Fps:\(rate),Loading Boost Duration:-1]}]"
+    }
+
+    private static func singleConfig(_ configs: String, package: String?) -> String? {
         var rows = configs.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
         if let package, rows.first == "\(package) interventions:" { rows.removeFirst() }
-        guard rows.count == 1 else { return false }
-        for prefix in ["No interventions found for ", "No intervention found for "] where rows[0].hasPrefix(prefix) {
-            let name = String(rows[0].dropFirst(prefix.count))
+        return rows.count == 1 ? rows[0] : nil
+    }
+
+    static func canLimit(_ modes: String, configs: String, package: String? = nil) -> Bool {
+        guard modes.contains("current mode: standard,"), modes.contains("custom") else { return false }
+        guard let config = singleConfig(configs, package: package) else { return false }
+        if let package, config == fpsOnlyConfig(package, rate: 0) { return true }
+        for prefix in ["No interventions found for ", "No intervention found for "] where config.hasPrefix(prefix) {
+            let name = String(config.dropFirst(prefix.count))
             if let package { return name == package || name == "package " + package }
             return safePackage(name) || (name.hasPrefix("package ") && safePackage(String(name.dropFirst(8))))
         }
@@ -40,26 +54,40 @@ extension Android {
     }
 
     public func adjustBackground(_ d: Device, guest: GuestSample? = nil, mute: Bool = false, fps: Int = 0) throws -> String {
-        Self.policyLock.lock()
-        defer { Self.policyLock.unlock() }
-        if mute || fps > 0 { try Task.checkCancellation() }
         let key = restoreKey(d), defaults = UserDefaults.standard
+        Self.policyLock.lock()
+        while Self.activePolicies.contains(key) { Self.policyLock.wait() }
+        Self.activePolicies.insert(key)
+        var rejection = Self.rejections[key]
+        Self.policyLock.unlock()
+        defer {
+            Self.policyLock.lock()
+            Self.rejections[key] = rejection
+            Self.activePolicies.remove(key)
+            Self.policyLock.broadcast()
+            Self.policyLock.unlock()
+        }
+        if mute || fps > 0 { try Task.checkCancellation() }
         var state = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(PendingRestore.self, from: $0) } ?? PendingRestore()
         let wanted = [5,10,15,30].contains(fps) ? guest?.app : nil
         let now = ProcessInfo.processInfo.systemUptime
-        if let blocked = Self.rejections[key],
+        if let blocked = rejection,
            blocked.app != wanted || blocked.fps != fps || blocked.until <= now {
-            Self.rejections[key] = nil
+            rejection = nil
         }
-        if !mute, state.empty, let blocked = Self.rejections[key] { return blocked.message }
+        if !mute, state.empty, let blocked = rejection { return blocked.message }
         guard mute || fps > 0 || !state.empty else { return "" }
-        let target = try verified(d)
+        // A steady policy can be reported directly from this round's guest
+        // sample. Verify the transport once per adjustment that actually uses ADB.
+        var target: [String]?
         func save() throws {
             if state.empty { defaults.removeObject(forKey: key) }
             else { defaults.set(try JSONEncoder().encode(state), forKey: key) }
         }
         func shell(_ command: String) throws -> String {
-            try adb(target + ["shell",command], timeout: 4)
+            let verifiedTarget = try target ?? verified(d)
+            target = verifiedTarget
+            return try adb(verifiedTarget + ["shell",command], timeout: 4)
         }
         // Some Android 15 images acknowledge "volume --set" without applying it.
         // A media mute key preserves the index. Verify the guest before and after
@@ -99,7 +127,9 @@ extension Android {
             else { notes.append("保留手动音量") }
         }
         let wasLimited = state.package != nil
-        if let old = state.package, old != wanted || state.rate != fps {
+        // Retarget a confirmed override directly, without a burst of unrestricted frames.
+        let retarget = wasLimited && state.package == wanted && state.rate != nil && state.rate != fps
+        if let old = state.package, old != wanted || state.rate == nil {
             guard Self.safePackage(old) else { throw Issue("无效的应用包名。") }
             let current = try shell("cmd game list-modes \(old)")
             guard current.contains("current mode:") else { throw Issue("未能确认游戏模式，将重试恢复。") }
@@ -116,15 +146,30 @@ extension Android {
         if let app = wanted, Self.safePackage(app) {
             let continuing = state.package == app && state.rate == fps
             if !continuing {
-                if let blocked = Self.rejections[key] { return (notes + [blocked.message]).joined(separator: " · ") }
+                if let blocked = rejection { return (notes + [blocked.message]).joined(separator: " · ") }
                 func skip(_ message: String) -> String {
-                    Self.rejections[key] = Rejection(app: app, fps: fps, until: now + 60, message: message)
+                    rejection = Rejection(app: app, fps: fps, until: now + 60, message: message)
                     return (notes + [message]).joined(separator: " · ")
                 }
                 let modes = try shell("cmd game list-modes \(app)")
-                guard modes.contains("current mode: standard,"), modes.contains("custom"),
-                      Self.canLimit(modes, configs: try shell("cmd game list-configs \(app)"), package: app) else {
-                    return skip("游戏不支持或已有自定义配置，跳过限帧")
+                if retarget, let rate = state.rate, modes.contains("current mode: custom,") {
+                    let configs = try shell("cmd game list-configs \(app)")
+                    guard let config = Self.singleConfig(configs, package: app), config.hasPrefix("[Name:\(app) Modes:") else {
+                        throw Issue("未能确认当前限帧配置，将重试。")
+                    }
+                    guard config == Self.fpsOnlyConfig(app, rate: rate) else {
+                        state.package = nil; state.rate = nil; try save()
+                        return skip("游戏配置已变化，保留现有设置")
+                    }
+                } else {
+                    if retarget {
+                        guard modes.contains("current mode:") else { throw Issue("未能确认游戏模式，将重试。") }
+                        state.package = nil; state.rate = nil; try save()
+                    }
+                    guard modes.contains("current mode: standard,"), modes.contains("custom"),
+                          Self.canLimit(modes, configs: try shell("cmd game list-configs \(app)"), package: app) else {
+                        return skip("游戏不支持或已有自定义配置，跳过限帧")
+                    }
                 }
                 // A failed command may already have changed the device. Keep the restore
                 // record, but don't mark the requested rate active until confirmed.

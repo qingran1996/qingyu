@@ -42,8 +42,11 @@ struct PlayerInputPanel: View {
                 }.frame(width: 410)
                 VStack(alignment: .leading, spacing: 10) {
                     Text("游戏快捷键").font(.headline)
-                    Text("模拟器在前台时，按住 ⌥ 再按已绑定的键。")
-                        .font(.callout).foregroundStyle(.secondary)
+                    let conflicts = (m.shortcutConflicts[device.name] ?? []).filter { mappings[$0] != nil }
+                    Text(conflicts.isEmpty ? "模拟器在前台时，按住 ⌥ 再按已绑定的键。" :
+                         "上次注册失败，请更换快捷键 · ⌥" + conflicts.joined(separator: "、⌥"))
+                        .foregroundStyle(conflicts.isEmpty ? Color.secondary : .orange)
+                        .font(.callout)
                     HStack {
                         Picker("⌥ +", selection: $selected) {
                             ForEach(PlayerShortcuts.keys, id: \.self) { Text($0).tag($0) }
@@ -113,6 +116,11 @@ struct PlayerInputPanel: View {
                 Button("完成") { dismiss() }.keyboardShortcut(.cancelAction).disabled(working)
             }
         }.padding(20).interactiveDismissDisabled(working).onAppear { refresh() }
+        .onChange(of: online ? device : nil) { _, current in
+            image = nil
+            point = nil
+            if current != nil { refresh() }
+        }
     }
 
     private func display(_ image: NSImage) -> some View {
@@ -149,18 +157,24 @@ struct PlayerInputPanel: View {
     }
 
     private func refresh(_ success: String = "画面已刷新", operation: ((Android) throws -> Void)? = nil) {
-        guard online, !working else { return }
+        guard !working, let target = m.panelDevice(device), operation == nil || target == device else { return }
         working = true
         status(operation == nil ? "正在获取画面…" : "正在发送输入…")
-        let engine = m.sdk, target = device
+        let engine = m.sdk, generation = m.powerGeneration
         Task {
-            defer { working = false }
+            defer {
+                working = false
+                if let live = m.panelDevice(target), live != target || generation != m.powerGeneration {
+                    refresh()
+                }
+            }
             do {
                 if let operation {
                     try await Task.detached { try operation(engine) }.value
                     try await Task.sleep(for: .milliseconds(300))
                 }
                 let data = try await Task.detached { try engine.preview(on: target) }.value
+                guard m.panelDevice(target) == target, generation == m.powerGeneration else { return }
                 guard let next = NSImage(data: data) else { throw Issue("无法显示设备画面。") }
                 if image?.size != next.size { point = nil }
                 image = next
@@ -170,7 +184,7 @@ struct PlayerInputPanel: View {
     }
 }
 
-private struct TouchSurface: NSViewRepresentable {
+struct TouchSurface: NSViewRepresentable {
     let landscape: Bool
     let enabled: Bool
     let action: (InputAction) -> Void
@@ -181,8 +195,8 @@ private struct TouchSurface: NSViewRepresentable {
     }
 
     final class Surface: NSView {
-        var landscape = false
-        var action: ((InputAction) -> Void)?
+        var landscape = false { didSet { if landscape != oldValue { origin = nil } } }
+        var action: ((InputAction) -> Void)? { didSet { if action == nil { origin = nil } } }
         private var origin: (TouchPoint, TimeInterval)?
         override var isFlipped: Bool { true }
         private func point(_ event: NSEvent) -> TouchPoint? {

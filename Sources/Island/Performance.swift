@@ -100,10 +100,13 @@ extension Model {
         let stable = dynamic ? energyTrackers[d.name, default: EnergyTracker()].update(
             state, now: ProcessInfo.processInfo.systemUptime) : state
         let mute = stable.target > 0 && profile?.muteInBackground == true
-        let fps = dynamic ? stable.target : (stable.target > 0 ? profile?.backgroundFPS ?? 0 : 0)
+        let fps = dynamic ? energyTrackers[d.name, default: EnergyTracker()].dynamicRate(
+            guest: guest, now: ProcessInfo.processInfo.systemUptime
+        ) : (stable.target > 0 ? profile?.backgroundFPS ?? 0 : 0)
         var notes = dynamic ? [state.rawValue] : []
         if let source = resolved.source { notes.insert(source, at: 0) }
         if stable != state { notes.append("等待窗口状态稳定") }
+        if dynamic, fps != stable.target { notes.append("\(stable.target) FPS 档实测偏高，改用 15 FPS") }
         if fps > 0 { notes.append("目标 \(fps) FPS") }
         if mute || fps > 0 || sdk.hasOverrides(d) {
             let job = Task.detached {
@@ -199,7 +202,7 @@ extension Model {
                 message = "\(d.name) 扩容实机核验通过：Android 分区总量 " + metricValue(guest.storage, " GB") + pkgText
             }
             guard generation == powerGeneration else { return }
-            let value = Observation(host: host, guest: guest, cpu: cpu, queriedGuest: query, requestedTrace: trace, spikeRequested: spike)
+            let value = Observation(host: host, guest: guest?.historySample, cpu: cpu, queriedGuest: query, requestedTrace: trace, spikeRequested: spike)
             if let entry = spikes[d.name] {
                 Task {
                     let result = await entry.capture.value

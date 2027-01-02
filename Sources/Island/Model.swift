@@ -51,6 +51,14 @@ struct LaunchQueue: Equatable {
         }
     }
     let shortcuts = PlayerShortcuts()
+    @Published var shortcutConflicts = [String: [String]]()
+
+    // ADB assigns a new transport after reconnecting. Keep an open panel
+    // attached only to the same verified device and emulator port.
+    func panelDevice(_ original: Device) -> Device? {
+        guard !ending, !original.conflict, let serial = original.serial else { return nil }
+        return ready.first { !$0.conflict && $0.name == original.name && $0.serial == serial }
+    }
     let inputQueue: OperationQueue = {
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
@@ -194,14 +202,18 @@ struct LaunchQueue: Equatable {
             let waking = powerState == .verifying
             powerState = .awake
             checkLaunches(found)
-            devices = found
             if waking {
-                activateInput(for: NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0)
+                let online = found.filter { $0.ready && !$0.conflict }
                 let waiting = launches.filter { name, launch in
-                    !launch.stopRequested && launch.process.isRunning && !ready.contains { $0.name == name }
+                    !launch.stopRequested && launch.process.isRunning && !online.contains { $0.name == name }
                 }.count
-                message = "唤醒检查完成 · \(ready.count) 台就绪，\(waiting) 台待确认"
+                message = "唤醒检查完成 · \(online.count) 台就绪，\(waiting) 台待确认"
             }
+            // A changed device list refreshes the bindings in didSet. An unchanged
+            // list still needs one registration after sleep cleared the shortcuts.
+            let rebind = waking && devices == found
+            devices = found
+            if rebind { activateInput(for: NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0) }
             let validMiniWindows = miniWindows.filter { name, mini in
                 guard let device = found.first(where: { $0.name == name }) else { return false }
                 if device.serial == nil { return kill(mini.pid, 0) == 0 }
@@ -369,11 +381,12 @@ struct LaunchQueue: Equatable {
         message = kind == .copy ? "正在复制设备及数据…" : "正在更新设备…"
         Task {
             do {
-                try await Task.detached {
+                let copy = try await Task.detached { () throws -> DeviceCopyResult? in
                     if kind == .create { try engine.create(name, storageGB: settings.capacity) }
-                    else if let source, kind == .copy { try engine.duplicate(source, as: name) }
+                    else if let source, kind == .copy { return try engine.duplicate(source, as: name) }
                     else if let source, kind == .rename { try engine.rename(source, to: name) }
                     else { throw Issue("未找到源设备。") }
+                    return nil
                 }.value
                 if let source, kind != .create {
                     library.transfer(from: source.name, to: name, rename: kind == .rename)
@@ -383,7 +396,11 @@ struct LaunchQueue: Equatable {
                     if let groupID { library.assign([name], to: groupID) }
                 }
                 selection = name
-                message = "已完成 · " + name
+                if let copy {
+                    message = "已复制 \(name) · 快速复制 \(copy.cloned) 个文件，普通复制 \(copy.copied) 个文件"
+                } else {
+                    message = "已完成 · " + name
+                }
             } catch { self.error = error.localizedDescription; message = "设备操作失败" }
             busy = false
             await refresh()

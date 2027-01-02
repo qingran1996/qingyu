@@ -31,8 +31,8 @@ struct WorkspaceSheet: View {
         case .center: PerformanceCenter(m: m)
         case .scheduler: SchedulerCenter(m: m)
         case .performance: if let d = panel.devices.first { PerformanceView(m: m, device: d) }
-        case .input: if let d = panel.devices.first { PlayerInputPanel(m: m, device: d) }
-        case .media: if let d = panel.devices.first { MediaCapturePanel(m: m, device: d) }
+        case .input: if let d = panel.devices.first { PlayerInputPanel(m: m, device: m.panelDevice(d) ?? d) }
+        case .media: if let d = panel.devices.first { MediaCapturePanel(m: m, device: m.panelDevice(d) ?? d) }
         case .shortcut:
             if let d = panel.devices.first {
                 AppShortcutPanel(m: m, device: d, package: panel.package)

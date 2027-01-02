@@ -176,9 +176,15 @@ struct AVDStore: Sendable {
 
     // Publish the .ini last. Never expose a partially copied AVD or share
     // writable disk backing files with the original.
-    func duplicate(_ source: Device, as name: String) throws {
+    @discardableResult
+    func duplicate(_ source: Device, as name: String,
+                   clone: @escaping DeviceCopier.Clone = DeviceCopier.cloneFile) throws -> DeviceCopyResult {
+        guard !source.conflict, Android.valid(source.name) else { throw Issue("设备身份不明确。") }
+        var copier = DeviceCopier(clone: clone)
         try checkNew(name)
         let src = try offline(source)
+        try copier.track(src)
+        try copier.track(base.appendingPathComponent(source.name + ".ini"))
         let target = base.appendingPathComponent(name + ".avd", isDirectory: true)
         let staging = base.appendingPathComponent(".island-" + UUID().uuidString, isDirectory: true)
         let descriptor = base.appendingPathComponent(name + ".ini")
@@ -186,8 +192,14 @@ struct AVDStore: Sendable {
               api.range(of: #"^android-[a-zA-Z0-9_.-]+$"#, options: .regularExpression) != nil else { throw Issue("不支持此设备的系统镜像。") }
         try fm.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: staging) }
-        let config = try values(src.appendingPathComponent("config.ini"))
-        for (key,path) in config where key.hasSuffix(".path") && key != "skin.path" && path.hasPrefix("/") {
+        let configFile = src.appendingPathComponent("config.ini")
+        try copier.track(configFile)
+        guard try fm.attributesOfItem(atPath: configFile.path)[.type] as? FileAttributeType == .typeRegular else {
+            throw Issue("不支持外链配置。")
+        }
+        let config = try values(configFile)
+        for (key,path) in config where key.hasSuffix(".path") && key != "skin.path" &&
+            (path.hasPrefix("/") || path.split(separator: "/").contains("..")) {
             throw Issue("此实例使用外部磁盘路径 \(key)，无法安全复制。")
         }
         let files = try fm.contentsOfDirectory(at: src, includingPropertiesForKeys: [.isSymbolicLinkKey])
@@ -196,20 +208,23 @@ struct AVDStore: Sendable {
             guard key.hasSuffix(".img") || key.hasSuffix(".qcow2") || ["data", "modem_simulator", "sdcard", "qemu-version.txt"].contains(key) else { continue }
             guard try file.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else { throw Issue("不支持外链磁盘。") }
             if key.hasSuffix(".qcow2") { try validateBacking(file) }
-            try fm.copyItem(at: file, to: staging.appendingPathComponent(key))
+            try copier.copy(file, to: staging.appendingPathComponent(key))
         }
-        var lines = try String(contentsOf: src.appendingPathComponent("config.ini"), encoding: .utf8)
+        var lines = try String(contentsOf: configFile, encoding: .utf8)
             .components(separatedBy: .newlines).filter { line in
                 !["avd.id","avd.name","avd.ini.displayname","AvdId"].contains(line.components(separatedBy: "=")[0].trimmingCharacters(in: .whitespaces))
             }
         lines += ["avd.id=<build>", "avd.name=<build>", "avd.ini.displayname=\(name)", ""]
         try lines.joined(separator: "\n").write(to: staging.appendingPathComponent("config.ini"), atomically: true, encoding: .utf8)
-        _ = try offline(source)
+        guard try offline(source) == src else { throw Issue("源设备位置已改变，已取消复制。") }
+        try copier.verifySource()
+        try Task.checkCancellation()
         try checkNew(name)
         try fm.moveItem(at: staging, to: target)
         let entry = "avd.ini.encoding=UTF-8\npath=\(target.path)\npath.rel=avd/\(name).avd\ntarget=\(api)\n"
         do { try Data(entry.utf8).write(to: descriptor, options: .withoutOverwriting) }
         catch { try? fm.removeItem(at: target); throw error }
+        return copier.result
     }
 
     func validateBacking(_ file: URL) throws {
@@ -234,7 +249,10 @@ extension Android {
     public func canInitializeStorage(_ d: Device) -> Bool { (try? AVDStore.standard.isBlank(d)) == true }
     public func initializeStorage(_ gb: Int, for d: Device) throws { try AVDStore.standard.initializeStorage(gb, for: d) }
     public func originalProfile(_ device: Device) -> Profile? { try? AVDStore.standard.readProfile(device.name) }
-    public func duplicate(_ device: Device, as name: String) throws { try AVDStore.standard.duplicate(device, as: name) }
+    @discardableResult
+    public func duplicate(_ device: Device, as name: String) throws -> DeviceCopyResult {
+        try AVDStore.standard.duplicate(device, as: name)
+    }
     public func rename(_ device: Device, to name: String) throws {
         guard let manager else { throw Issue("请先安装 Android 命令行工具。") }
         try AVDStore.standard.checkNew(name)

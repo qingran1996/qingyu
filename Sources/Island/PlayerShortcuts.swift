@@ -83,18 +83,26 @@ extension Model {
                   NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
                   self.inputQueue.operationCount < 4 else { return }
             let engine = self.sdk
-            self.inputQueue.addOperation { [weak self] in
+            let operation = BlockOperation()
+            operation.addExecutionBlock { [weak self, weak operation] in
+                guard let operation, !operation.isCancelled else { return }
                 do {
                     try engine.sendInput(action, to: d) {
-                        NSWorkspace.shared.frontmostApplication?.processIdentifier == pid &&
-                        engine.hostSample(d, gpu: nil)?.pid == pid
+                        !operation.isCancelled && engine.hostSample(d, gpu: nil)?.pid == pid &&
+                        NSWorkspace.shared.frontmostApplication?.processIdentifier == pid && !operation.isCancelled
                     }
                 } catch {
                     let note = error.localizedDescription
-                    Task { @MainActor [weak self] in self?.message = note }
+                    Task { @MainActor [weak self] in
+                        guard !operation.isCancelled, self?.ready.contains(d) == true,
+                              NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
+                        self?.message = note
+                    }
                 }
             }
+            self.inputQueue.addOperation(operation)
         }
+        shortcutConflicts[d.name] = failures.isEmpty ? nil : failures
         if !failures.isEmpty { message = "以下快捷键不可用 · ⌥" + failures.joined(separator: "、⌥") }
     }
 }

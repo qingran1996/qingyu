@@ -48,6 +48,11 @@ public struct EnergyTracker {
     public private(set) var current: PlayerVisibility = .foreground
     private var pending: PlayerVisibility?
     private var since: TimeInterval = 0
+    private var monitoredApp: String?
+    private var monitoredTarget = 0
+    private var monitorStart: TimeInterval = 0
+    private var lastFrame: Int64?
+    private var overshoots = 0
     public init() {}
 
     // Be conservative when lowering FPS. Relax limits immediately.
@@ -63,6 +68,33 @@ public struct EnergyTracker {
             pending = nil
         }
         return current
+    }
+
+    // Some Android images render at 20 FPS when asked for 5 or 10. Let the
+    // three-second frame history settle before comparing distinct samples.
+    public mutating func dynamicRate(guest: GuestSample?, now: TimeInterval) -> Int {
+        let target = current.target
+        guard let app = guest?.app, target == 5 || target == 10 else {
+            monitoredApp = nil
+            return target
+        }
+        if monitoredApp != app || monitoredTarget != target {
+            monitoredApp = app
+            monitoredTarget = target
+            monitorStart = now
+            lastFrame = guest?.frames?.last
+            overshoots = 0
+        }
+        if overshoots >= 2 { return 15 }
+        guard now - monitorStart >= 3 else { return target }
+        guard let frame = guest?.frames, frame.fps.isFinite else {
+            overshoots = 0
+            return target
+        }
+        guard frame.last != lastFrame else { return target }
+        lastFrame = frame.last
+        overshoots = frame.fps > 16 ? overshoots + 1 : 0
+        return overshoots >= 2 ? 15 : target
     }
 
     public static func measurement(target: Int, fps: Double?) -> String {

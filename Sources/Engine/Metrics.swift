@@ -57,12 +57,22 @@ public struct GuestSample {
     public let free: Double
     public let memoryMB: Int
     public let totalMemoryMB: Int
-    public let frames: FrameSample?
+    public internal(set) var frames: FrameSample?
     public let app: String?
     public let volume: Int?
     public internal(set) var availableMiB: Int?
     fileprivate var layer: String?
     fileprivate var reuseCount = 0
+    fileprivate var idleDeadline: TimeInterval = 0
+    fileprivate var idleFocus: String?
+    // The UI needs frame statistics and the last presentation time for reuse.
+    // Keep the full timestamp series only for raw benchmark and trace consumers.
+    public var historySample: GuestSample {
+        var sample = self
+        sample.frames?.timestamps = []
+        return sample
+    }
+
     public var usedMemoryMB: Int { max(0, totalMemoryMB - memoryMB) }
     public var storageWarning: Bool { free < 2 || free < storage * 0.12 }
 }
@@ -132,14 +142,20 @@ extension Android {
     func guestSample(target: [String], readVolume: Bool, previous: GuestSample? = nil) throws -> GuestSample {
         // Only names accepted by frameLayers can enter a shell command. Refresh periodically
         // even if the old layer continues presenting behind a new surface.
-        let cached = (previous?.reuseCount ?? 0) < 9 ? previous?.layer : nil
+        let now = ProcessInfo.processInfo.systemUptime
+        let cached = previous.flatMap { prior -> String? in
+            if prior.frames == nil {
+                return prior.reuseCount < 2 && now < prior.idleDeadline ? prior.layer : nil
+            }
+            return prior.reuseCount < 9 ? prior.layer : nil
+        }
         let list = "dumpsys SurfaceFlinger --list || true"
         let probe = cached.map { "cat /proc/uptime; dumpsys SurfaceFlinger --latency '\($0)' || true" } ?? list
         let script = #"""
         df -k /data | tail -1
         grep -E '^Mem(Total|Available):' /proc/meminfo
         \#(readVolume ? "cmd media_session volume --stream 3 --get 2>/dev/null | grep 'volume is'" : "")
-        dumpsys window | grep -m1 'mCurrentFocus='
+        dumpsys window displays | grep 'mCurrentFocus=' || dumpsys window | grep -m1 'mCurrentFocus='
         echo __LAYERS__
         \#(probe)
         """#
@@ -151,21 +167,43 @@ extension Android {
         let totalMem = rows.first { $0.hasPrefix("MemTotal:") }?.split(whereSeparator: \.isWhitespace).dropFirst().first.flatMap { Int($0) } ?? 0
         let mem = rows.first { $0.hasPrefix("MemAvailable:") }?.split(whereSeparator: \.isWhitespace).dropFirst().first.flatMap { Int($0) }
         let volume = rows.first { $0.contains("volume is") }.flatMap { String($0).components(separatedBy: "volume is ").last?.split(separator: " ").first.flatMap { Int($0) } }
-        let focus = rows.first { $0.contains("mCurrentFocus=") }?.split(separator: " ").first { $0.contains("/") }
+        let window = rows.first { $0.contains("mCurrentFocus=") }.map(String.init)
+        let focus = window?.split(separator: " ").first { $0.contains("/") }
         let app = focus?.split(separator: "/").first.map(String.init).flatMap { Self.safePackage($0) ? $0 : nil }
         func timedFrames(_ text: String) -> FrameSample? {
             guard let first = text.split(whereSeparator: \.isWhitespace).first, let uptime = Double(first) else { return nil }
             return FrameSample.parse(text, now: uptime)
         }
+        // A missing surface returns just the refresh period. Only keep an idle
+        // candidate when SurfaceFlinger returned actual, expired presentation times.
+        func idleLayer(_ text: String) -> Bool {
+            let lines = text.split(whereSeparator: \.isNewline)
+            guard let first = lines.first?.split(whereSeparator: \.isWhitespace).first,
+                  let uptime = Double(first), uptime.isFinite else { return false }
+            for line in lines.reversed() {
+                let fields = line.split(whereSeparator: \.isWhitespace)
+                guard fields.count == 3, let time = Int64(fields[1]), time > 0, time != Int64.max else { continue }
+                return uptime - Double(time) / 1e9 >= 1
+            }
+            return false
+        }
+        var idleDeadline: TimeInterval = 0
         var frames: FrameSample?
         var selected: String?
         var reuseCount = 0
         if let app, parts.count == 2 {
-            if let cached, app == previous?.app, let fresh = timedFrames(parts[1]),
+            if let cached, app == previous?.app,
+               previous?.frames != nil || previous?.idleFocus == window,
+               let fresh = timedFrames(parts[1]),
                fresh.last > (previous?.frames?.last ?? 0) {
                 frames = fresh
                 selected = cached
                 reuseCount = (previous?.reuseCount ?? 0) + 1
+            } else if let cached, let previous, previous.frames == nil,
+                      previous.app == app, previous.idleFocus == window, idleLayer(parts[1]) {
+                selected = cached
+                reuseCount = previous.reuseCount + 1
+                idleDeadline = previous.idleDeadline
             } else {
                 let names = cached == nil ? parts[1] : (try? adb(target + ["shell", list], timeout: 4)) ?? ""
                 let layers = Self.frameLayers(names, app: app)
@@ -179,11 +217,16 @@ extension Android {
                         selected = layer
                         break
                     }
+                    if frames == nil, layers.count == 1, idleLayer(data) {
+                        selected = layers[0]
+                        idleDeadline = now + 12
+                    }
                 }
             }
         }
         return GuestSample(storage: size/1048576, free: free/1048576, memoryMB: (mem ?? 0)/1024, totalMemoryMB: totalMem/1024,
-                           frames: frames, app: app, volume: volume, availableMiB: mem.map { $0/1024 }, layer: selected, reuseCount: reuseCount)
+                           frames: frames, app: app, volume: volume, availableMiB: mem.map { $0/1024 }, layer: selected, reuseCount: reuseCount,
+                           idleDeadline: idleDeadline, idleFocus: idleDeadline > 0 ? window : nil)
     }
 
     static func safePackage(_ name: String) -> Bool {

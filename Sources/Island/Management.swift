@@ -49,8 +49,10 @@ struct NameEditor: View {
                         ForEach(m.library.groups) { g in Text(g.name).tag(g.id) }
                     }
                 }
-                Label("复制应用、账号登录状态和本地数据。请在复制完成前保持源设备关机。快照不会复制。", systemImage: "lock.doc")
+                Label("请保持源设备关机。副本包含应用、账号登录状态和本地数据，不含快照。", systemImage: "lock.doc")
                     .fixedSize(horizontal: false, vertical: true)
+                Text("同一 APFS 卷优先快速复制。副本独立写入，随修改占用更多空间。不支持时自动使用普通复制。")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
                 Text("同时更新 Android SDK 中的设备名称和青屿的配置。").foregroundStyle(.secondary)
             }
