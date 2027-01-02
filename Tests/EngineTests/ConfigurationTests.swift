@@ -92,6 +92,16 @@ final class ConfigurationTests: XCTestCase {
         XCTAssertEqual(slimValues["hw.gsmModem"], "no")
         XCTAssertEqual(slimValues["hw.gps"], "no")
         XCTAssertEqual(slimValues["hw.sdCard"], "no")
+        XCTAssertEqual(slimValues["hw.accelerometer"], "no")
+        p.orientation = .automatic
+        XCTAssertTrue(try store.configureHardware(p, for: d))
+        XCTAssertFalse(try store.configureHardware(p, for: d))
+        let automatic = try store.values(src.appendingPathComponent("config.ini"))
+        XCTAssertEqual(automatic["hw.accelerometer"], "yes")
+        XCTAssertEqual(automatic["hw.gyroscope"], "no")
+        p.orientation = .portrait
+        XCTAssertTrue(try store.configureHardware(p, for: d))
+        XCTAssertEqual(try store.values(src.appendingPathComponent("config.ini"))["hw.accelerometer"], "no")
         p.slim = false
         XCTAssertTrue(try store.configureHardware(p, for: d))
         let restored = try store.values(src.appendingPathComponent("config.ini"))

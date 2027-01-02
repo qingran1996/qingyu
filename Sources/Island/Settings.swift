@@ -225,6 +225,8 @@ struct SettingsEditor: View {
             Picker("方向", selection: $draft.orientation) {
                 ForEach(Orientation.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }.pickerStyle(.segmented).labelsHidden()
+            Text("使用工具栏左右旋转时，请选择自动旋转并重启设备。固定横屏或竖屏会锁定方向。")
+                .font(.caption).foregroundStyle(.secondary)
         }
         Section {
             Picker("屏幕刷新率", selection: $draft.refresh) {

@@ -241,7 +241,7 @@ struct Dashboard: View {
         let hidden = m.sdk.toolbarHidden(for: device)
         return Button(hidden ? "显示右侧工具栏" : "隐藏右侧工具栏",
                       systemImage: hidden ? "sidebar.right" : "eye.slash") {
-            m.toggleToolbar(device, hidden: !hidden)
+            m.toggleToolbar(device)
         }.disabled(device.conflict || m.busy)
     }
 

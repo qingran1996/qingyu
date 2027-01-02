@@ -151,7 +151,8 @@ private struct EmulatorPin {
 }
 
 extension Model {
-    func toggleToolbar(_ device: Device, hidden: Bool) {
+    func toggleToolbar(_ device: Device) {
+        let hidden = !sdk.toolbarHidden(for: device)
         guard !busy, !device.conflict, devices.contains(device) else { return }
         let engine = sdk
         busy = true

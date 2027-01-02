@@ -35,10 +35,12 @@ struct ToolbarVisibility {
         return false
     }
 
-    func configure(_ process: Process) throws {
+    func configure(_ process: Process, name: String, port: Int) throws {
         try prepare()
         var env = process.environment ?? ProcessInfo.processInfo.environment
         env["ISLAND_TOOLBAR_DIR"] = directory.path
+        env["ISLAND_AVD_NAME"] = name
+        env["ISLAND_SERIAL"] = "emulator-\(port)"
         env["QT_QPA_GENERIC_PLUGINS"] = "islandtoolbar"
         process.environment = env
     }

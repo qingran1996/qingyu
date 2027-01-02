@@ -55,6 +55,13 @@ struct PlayerCommands: Commands {
     @ObservedObject var m: Model
 
     var body: some Commands {
+        CommandGroup(after: .windowArrangement) {
+            Button("切换右侧工具栏") {
+                if let d = m.current { m.toggleToolbar(d) }
+            }
+            .keyboardShortcut("t", modifiers: [.command, .option])
+            .disabled(m.current?.conflict != false || m.busy || m.panel != nil || m.setup || m.powerState != .awake)
+        }
         CommandMenu("切换实例") {
             let online = m.ready.filter { !$0.conflict }.sorted {
                 (m.library.players[$0.name]?.number ?? Int.max) < (m.library.players[$1.name]?.number ?? Int.max)

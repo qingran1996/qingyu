@@ -41,7 +41,9 @@ final class ToolbarVisibilityTests: XCTestCase {
         let control = ToolbarVisibility(avd: root)
         let process = Process()
         process.environment = ["ANDROID_HOME": "test"]
-        try control.configure(process)
+        try control.configure(process, name: "Smoke", port: 5584)
+        XCTAssertEqual(process.environment?["ISLAND_SERIAL"], "emulator-5584")
+        XCTAssertEqual(process.environment?["ISLAND_AVD_NAME"], "Smoke")
         XCTAssertEqual(process.environment?["ISLAND_TOOLBAR_DIR"], control.directory.path)
         XCTAssertEqual(process.environment?["QT_QPA_GENERIC_PLUGINS"], "islandtoolbar")
         XCTAssertEqual(process.environment?["ANDROID_HOME"], "test")

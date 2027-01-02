@@ -92,6 +92,10 @@ struct AVDStore: Sendable {
     @discardableResult
     func configureHardware(_ profile: Profile, for device: Device) throws -> Bool {
         var updates = profile.slim ? Self.slimHardwareOverrides : Self.standardHardwareOverrides
+        // Android needs the accelerometer for the emulator's rotation buttons.
+        if profile.slim && profile.orientation == .automatic {
+            updates["hw.accelerometer"] = "yes"
+        }
         if profile.slim, (try? isBlank(device)) == true {
             updates["hw.sdCard"] = "no"
         }

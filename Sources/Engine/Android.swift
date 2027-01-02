@@ -257,7 +257,7 @@ public struct Android: Sendable {
                 p.executableURL = launcher
                 if ToolbarVisibility.plugin(sdk: root) != nil, let dir = try? AVDStore.standard.directory(device.name) {
                     // A read-only preference directory must not prevent a normal boot.
-                    try? ToolbarVisibility(avd: dir).configure(p)
+                    try? ToolbarVisibility(avd: dir).configure(p, name: device.name, port: port)
                 }
             }
             p.standardOutput = log
